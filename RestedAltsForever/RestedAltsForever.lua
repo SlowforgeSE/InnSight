@@ -1,0 +1,916 @@
+local ADDON = ...
+
+local SECONDS_PER_TICK  = 8 * 60 * 60
+local BASE_RATE         = 0.05
+local BASE_CAP          = 1.50
+local WR_PER_RANK       = 0.04
+local WR_SPELL_ID       = 1225478
+local WR_NAME           = "Well Rested"
+local LEGACY_TREES      = { 1187, 1188, 1189 }
+local DEFAULT_OUTSIDE   = 0.25
+
+local db, me
+
+local function Print(msg)
+    DEFAULT_CHAT_FRAME:AddMessage("|cffffd100RestedAlts Forever|r: " .. tostring(msg))
+end
+
+local function SpellName(spellID)
+    if not spellID then return nil end
+    if C_Spell and C_Spell.GetSpellName then
+        local ok, n = pcall(C_Spell.GetSpellName, spellID)
+        if ok then return n end
+    end
+    if GetSpellInfo then
+        local ok, n = pcall(GetSpellInfo, spellID)
+        if ok then return n end
+    end
+end
+
+local function SafeCall(fn, ...)
+    if not fn then return nil end
+    local ok, a, b, c = pcall(fn, ...)
+    if ok then return a, b, c end
+end
+
+local function CharKey()
+    local name, realm = UnitFullName("player")
+    realm = realm or GetRealmName()
+    return name .. "-" .. (realm or "?")
+end
+
+local function DisplayName(key, class)
+    local name, realm = key:match("^([^-]+)-(.+)$")
+    name = name or key
+    local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+    local col = c and string.format("|cff%02x%02x%02x", c.r * 255, c.g * 255, c.b * 255) or "|cffffffff"
+    return col .. name .. (realm and (" " .. realm) or "") .. "|r"
+end
+
+local function FormatDuration(sec)
+    if not sec or sec <= 0 then return "full" end
+    local d = math.floor(sec / 86400)
+    local h = math.floor((sec % 86400) / 3600)
+    local m = math.floor((sec % 3600) / 60)
+    if d > 0 then return string.format("%dd %dh %dm", d, h, m) end
+    if h > 0 then return string.format("%dh %dm", h, m) end
+    return string.format("%dm", m)
+end
+
+local function ClassColor(class)
+    local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+    if c then return string.format("|cff%02x%02x%02x", c.r * 255, c.g * 255, c.b * 255) end
+    return "|cffffffff"
+end
+
+local function EnsureLegacyLoaded()
+    local isLoaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
+    local load = C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
+    if isLoaded and load and not SafeCall(isLoaded, "Blizzard_LegacySystem") then
+        SafeCall(load, "Blizzard_LegacySystem")
+    end
+end
+
+local function ScanLegacy()
+    if not C_Traits or not C_Traits.GetConfigIDByTreeID then return false end
+    local anyConfig, found, rank, maxRank, unspent = false, false, nil, nil, nil
+
+    for _, treeID in ipairs(LEGACY_TREES) do
+        local configID = SafeCall(C_Traits.GetConfigIDByTreeID, treeID)
+        if configID then
+            anyConfig = true
+
+            local cur = SafeCall(C_Traits.GetTreeCurrencyInfo, configID, treeID, false)
+            if cur and cur[1] and cur[1].quantity then
+                unspent = math.max(unspent or 0, cur[1].quantity)
+            end
+
+            local nodes = not found and SafeCall(C_Traits.GetTreeNodes, treeID)
+            for _, nodeID in ipairs(nodes or {}) do
+                local node = SafeCall(C_Traits.GetNodeInfo, configID, nodeID)
+                for _, entryID in ipairs(node and node.entryIDs or {}) do
+                    local entry = SafeCall(C_Traits.GetEntryInfo, configID, entryID)
+                    local def = entry and entry.definitionID and SafeCall(C_Traits.GetDefinitionInfo, entry.definitionID)
+                    local spellID = def and (def.spellID or def.overriddenSpellID)
+                    if spellID == WR_SPELL_ID or (spellID and SpellName(spellID) == WR_NAME) then
+                        found = true
+                        rank = node.currentRank or node.activeRank or node.ranksPurchased or 0
+                        maxRank = node.maxRanks
+                        break
+                    end
+                end
+                if found then break end
+            end
+        end
+    end
+    return anyConfig, found, rank, maxRank, unspent
+end
+
+local function UpdateLegacy(verbose)
+    if not me then return end
+    local anyConfig, found, rank, maxRank, unspent = ScanLegacy()
+    if not anyConfig then
+        if verbose then Print("Legacy data not available yet (open the Legacy panel once, then /ra scan).") end
+        return
+    end
+    me.legacyScanned = time()
+    me.unspent = unspent
+    if found then
+        me.wrRank, me.wrMax = rank, maxRank or 5
+    else
+        me.wrRank, me.wrMax = nil, 5
+    end
+    if verbose then
+        Print(string.format("Well Rested %s, unspent Legacy points: %s",
+            found and (rank .. "/" .. (maxRank or 5)) or "not found in Legacy trees",
+            unspent or "?"))
+    end
+end
+
+local function Snapshot()
+    if not me then return end
+    local level = UnitLevel("player") or 0
+    local maxLevel = (GetMaxLevelForPlayerExpansion and GetMaxLevelForPlayerExpansion())
+        or (GetMaxPlayerLevel and GetMaxPlayerLevel()) or 60
+    local atMax = level > 0 and level >= maxLevel
+    local xpMax = UnitXPMax("player")
+    if level <= 0 or (not atMax and (not xpMax or xpMax <= 0)) then return end
+
+    local _, class = UnitClass("player")
+    me.class    = class
+    me.level    = level
+    me.atMax    = atMax
+    me.xp       = UnitXP("player")
+    me.xpMax    = xpMax
+    me.rested   = GetXPExhaustion() or 0
+    me.resting  = IsResting() and true or false
+    me.time     = time()
+end
+
+local function Estimate(c, isCurrent)
+    if c.atMax or not c.xpMax or c.xpMax <= 0 then return nil end
+    local mult  = 1 + WR_PER_RANK * (c.wrRank or 0)
+    local capXP = BASE_CAP * mult * c.xpMax
+    local factor = c.resting and 1 or (db.outsideFactor or DEFAULT_OUTSIDE)
+    local perTick = BASE_RATE * mult * factor * c.xpMax
+    local est = c.rested or 0
+    if not isCurrent then
+        est = est + (time() - (c.time or time())) / SECONDS_PER_TICK * perTick
+    end
+    est = math.min(capXP, est)
+    local toFull = perTick > 0 and (capXP - est) / perTick * SECONDS_PER_TICK or nil
+    return est, capXP, toFull
+end
+
+local COLS = {
+    { "Character", 190 }, { "Lvl", 35 }, { "Rested", 150 },
+    { "Full in", 90 }, { "Rested area", 100 }, { "Well Rested", 80 }, { "Unspent pts", 75 },
+}
+local ROW_H      = 20
+local PAD        = 12
+local INSET_X    = 12
+local ROW_X      = 20
+local TITLE_H    = 28
+local HEADER_Y   = -(TITLE_H + 18)
+local ROWS_Y     = HEADER_Y - 16
+local CHECK_W    = 24
+local SETTINGS_H = 204
+local ACCENT     = { 0.85, 0.85, 0.85 }
+local GOOD, WARN, BAD, DIM = "|cff5ee08a", "|cfff2c94c", "|cffff6b6b", "|cff7a7f87"
+
+local frame, rows = nil, {}
+local mini, miniRows = nil, {}
+local controls = {}
+
+local function AddBorder(f, r, g, b, a)
+    local function edge(p1, p2, w, h)
+        local t = f:CreateTexture(nil, "BORDER")
+        t:SetColorTexture(r, g, b, a)
+        t:SetPoint(p1); t:SetPoint(p2)
+        if w then t:SetWidth(w) else t:SetHeight(h) end
+    end
+    edge("TOPLEFT", "TOPRIGHT", nil, 1)
+    edge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 1)
+    edge("TOPLEFT", "BOTTOMLEFT", 1, nil)
+    edge("TOPRIGHT", "BOTTOMRIGHT", 1, nil)
+end
+
+local function ApplyAlpha(f)
+    if not f then return end
+    if f == mini then
+        f.bg:SetColorTexture(0, 0, 0, db.bgAlpha or 0.75)
+    else
+        if f.bg then f.bg:SetColorTexture(0, 0, 0, 0.85) end
+    end
+end
+
+local function SyncControls()
+    for _, c in ipairs(controls) do c.Sync() end
+end
+
+local function SortedChars()
+    local list, curKey = {}, CharKey()
+    for key, c in pairs(db.chars) do
+        local est, cap, toFull = Estimate(c, key == curKey)
+        local full = est and est >= cap - 1 or false
+        list[#list + 1] = {
+            key = key, c = c, est = est, cap = cap, toFull = toFull, full = full,
+            pct = est and est / c.xpMax or -1,
+            remain = est and (full and 0 or (toFull or math.huge)) or math.huge,
+        }
+    end
+    local by = db.sortBy or "time"
+    table.sort(list, function(a, b)
+        if by == "name" then return a.key < b.key end
+        if by == "rested" then
+            if a.pct ~= b.pct then return a.pct > b.pct end
+        elseif a.remain ~= b.remain then
+            return a.remain < b.remain
+        end
+        return a.key < b.key
+    end)
+    return list
+end
+
+local MINI_ROW_H, MINI_TITLE_H, MINI_PAD = 16, 22, 4
+
+local function ApplyMiniLock()
+    if mini then mini:EnableMouse(not db.miniLocked) end
+end
+
+local function ApplyMiniScale()
+    if mini then mini:SetScale(db.textScale or 1) end
+end
+
+local function BuildMini()
+    local f = CreateFrame("Frame", "RestedAltsForeverMini", UIParent)
+    f:SetSize(160, 60)
+    local p = db.miniPos
+    if p then
+        f:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+    else
+        f:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -220, -40)
+    end
+    f:SetMovable(true)
+    f:SetClampedToScreen(true)
+    f:SetClipsChildren(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local point, _, relPoint, x, y = self:GetPoint()
+        db.miniPos = { point, relPoint, x, y }
+    end)
+    f:SetFrameStrata("MEDIUM")
+
+    f.bg = f:CreateTexture(nil, "BACKGROUND")
+    f.bg:SetAllPoints()
+    f.pureBlack = true
+    AddBorder(f, 1, 1, 1, 0.08)
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", MINI_PAD, -MINI_PAD)
+    title:SetText("RestedAlts Forever")
+    title:SetTextColor(1, 0.82, 0)
+    f.title = title
+
+    f:SetScript("OnShow", function(self)
+        self.ticker = C_Timer.NewTicker(5, function() RestedAltsForever_Refresh() end)
+    end)
+    f:SetScript("OnHide", function(self)
+        if self.ticker then self.ticker:Cancel(); self.ticker = nil end
+        if not self.hidingByUs and db.miniShown and not self:IsShown() then
+            Print("overlay was closed by something else:\n" .. (debugstack and debugstack(2, 4, 0) or "?"))
+        end
+    end)
+    f:Hide()
+
+    mini = f
+    ApplyAlpha(f)
+    ApplyMiniLock()
+    ApplyMiniScale()
+    return f
+end
+
+local function GetMiniRow(i)
+    if miniRows[i] then return miniRows[i] end
+    local y = -MINI_TITLE_H - (i - 1) * MINI_ROW_H
+    local name = mini:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    name:SetPoint("TOPLEFT", MINI_PAD, y)
+    name:SetJustifyH("LEFT"); name:SetWordWrap(false)
+    local full = mini:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    full:SetPoint("TOPRIGHT", -MINI_PAD, y)
+    full:SetJustifyH("RIGHT")
+    miniRows[i] = { name = name, full = full }
+    return miniRows[i]
+end
+
+local function RefreshMini()
+    if not mini or not mini:IsShown() then return end
+    local n, nameW, fullW = 0, 0, 0
+    for _, item in ipairs(SortedChars()) do
+        local isMax = not item.est
+        if not item.c.hidden and (not isMax or not db.hideMaxLevel) and (not db.fullOnly or item.full) then
+            n = n + 1
+            local r = GetMiniRow(n)
+            r.name:SetWidth(0)
+            r.name:SetText(DisplayName(item.key, item.c.class))
+            if isMax then
+                r.full:SetText(DIM .. "max|r")
+            else
+                local pct = math.min(100, math.floor(item.est / item.cap * 100 + 0.5))
+                r.full:SetText(item.full and (GOOD .. pct .. "%|r") or (pct .. "%"))
+            end
+            r.name:Show(); r.full:Show()
+            nameW = math.max(nameW, r.name:GetStringWidth())
+            fullW = math.max(fullW, r.full:GetStringWidth())
+        end
+    end
+    if n == 0 then
+        n = 1
+        local r = GetMiniRow(1)
+        r.name:SetWidth(0)
+        r.name:SetText(DIM .. (db.fullOnly and "No fully rested characters" or "No characters yet") .. "|r")
+        r.full:SetText("")
+        r.name:Show(); r.full:Show()
+        nameW, fullW = r.name:GetStringWidth(), 0
+    end
+    for i = n + 1, #miniRows do miniRows[i].name:Hide(); miniRows[i].full:Hide() end
+
+    local autoW = math.ceil(math.max(mini.title:GetStringWidth(), nameW + 12 + fullW) + MINI_PAD * 2)
+    local autoH = MINI_TITLE_H + n * MINI_ROW_H + MINI_PAD
+    local w = (db.miniWidth or 0) > 0 and db.miniWidth or autoW
+    local h = (db.miniHeight or 0) > 0 and db.miniHeight or autoH
+    mini:SetSize(w, h)
+    if w < autoW then
+        for i = 1, n do miniRows[i].name:SetWidth(math.max(20, w - MINI_PAD * 2 - fullW - 8)) end
+    end
+end
+
+local function InRaid()
+    local inInstance, instanceType = IsInInstance()
+    return (inInstance and instanceType == "raid") or (IsInRaid and IsInRaid()) or false
+end
+
+local function UpdateMiniVisibility()
+    local want = db.miniShown and not (db.hideInRaid and InRaid())
+    if want then
+        if not mini then BuildMini() end
+        mini:Show()
+        RefreshMini()
+    elseif mini then
+        mini.hidingByUs = true; mini:Hide(); mini.hidingByUs = nil
+    end
+end
+
+local function ToggleMini()
+    db.miniShown = not db.miniShown
+    UpdateMiniVisibility()
+    SyncControls()
+end
+
+local function SectionHeader(parent, text, x, y)
+    local h = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    h:SetPoint("TOPLEFT", x, y)
+    h:SetText(text)
+    h:SetTextColor(1, 0.82, 0)
+    return h
+end
+
+local function MakeCheck(parent, size, radio)
+    local tpl = radio and "UIRadioButtonTemplate" or "UICheckButtonTemplate"
+    local ok, b = pcall(CreateFrame, "CheckButton", nil, parent, tpl)
+    if ok and b then
+        b:SetSize(size, size)
+        if b.text then b.text:SetText("") end
+        if b.Text then b.Text:SetText("") end
+        b.SetOn = function(self, v) self:SetChecked(v and true or false) end
+        return b
+    end
+    b = CreateFrame("Button", nil, parent)
+    b:SetSize(size, size)
+    local box = b:CreateTexture(nil, "ARTWORK")
+    box:SetSize(size * 0.6, size * 0.6)
+    box:SetPoint("CENTER")
+    box:SetColorTexture(1, 1, 1, 0.15)
+    local mark = b:CreateTexture(nil, "OVERLAY")
+    mark:SetSize(size * 0.35, size * 0.35)
+    mark:SetPoint("CENTER")
+    mark:SetColorTexture(1, 0.82, 0, 1)
+    b.SetOn = function(_, v) mark:SetShown(v and true or false) end
+    return b
+end
+
+local function CheckBox(parent, label, x, y, get, set, radio)
+    local b = MakeCheck(parent, radio and 16 or 22, radio)
+    b:SetPoint("TOPLEFT", x, y)
+    local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    text:SetPoint("LEFT", b, "RIGHT", radio and 4 or 2, 0)
+    text:SetText(label)
+    b:SetHitRectInsets(0, -(text:GetStringWidth() + 6), 0, 0)
+    b:SetScript("OnClick", function()
+        set(not get())
+        SyncControls()
+        RestedAltsForever_Refresh()
+    end)
+    b.Sync = function() b:SetOn(get()) end
+    controls[#controls + 1] = b
+    return b
+end
+
+local function Slider(parent, label, x, y, w, minV, maxV, step, get, set, fmt)
+    local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    lbl:SetPoint("TOPLEFT", x + 2, y)
+
+    local ok, s = pcall(CreateFrame, "Slider", nil, parent, "OptionsSliderTemplate")
+    if ok and s then
+        for _, k in ipairs({ "Low", "High", "Text" }) do
+            if s[k] then s[k]:Hide() end
+        end
+        s:SetWidth(w)
+    else
+        s = CreateFrame("Slider", nil, parent)
+        s:SetSize(w, 12)
+        local track = s:CreateTexture(nil, "BACKGROUND")
+        track:SetColorTexture(1, 1, 1, 0.15)
+        track:SetPoint("LEFT"); track:SetPoint("RIGHT")
+        track:SetHeight(2)
+        local thumb = s:CreateTexture(nil, "OVERLAY")
+        thumb:SetColorTexture(1, 0.82, 0, 1)
+        thumb:SetSize(6, 12)
+        s:SetThumbTexture(thumb)
+    end
+    s:SetPoint("TOPLEFT", x, y - 16)
+    s:SetOrientation("HORIZONTAL")
+    s:SetMinMaxValues(minV, maxV)
+    s:SetValueStep(step)
+    if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+    s:EnableMouse(true)
+    s:EnableMouseWheel(true)
+
+    local function show(v) lbl:SetText(label .. ": " .. fmt(v)) end
+    local function snap(v) return math.floor(v / step + 0.5) * step end
+    s:SetScript("OnValueChanged", function(self, v)
+        if self.syncing then return end
+        v = snap(v)
+        set(v)
+        show(v)
+        RestedAltsForever_Refresh()
+    end)
+    s:SetScript("OnMouseWheel", function(self, delta)
+        self:SetValue(math.max(minV, math.min(maxV, self:GetValue() + delta * step)))
+    end)
+    s.Sync = function()
+        s.syncing = true
+        s:SetValue(get())
+        s.syncing = false
+        show(get())
+    end
+    controls[#controls + 1] = s
+    return s
+end
+
+local function RedButton(parent, label, w, h, onClick)
+    local ok, b = pcall(CreateFrame, "Button", nil, parent, "UIPanelButtonTemplate")
+    if ok and b then
+        b:SetSize(w, h)
+        b:SetText(label)
+    else
+        b = CreateFrame("Button", nil, parent)
+        b:SetSize(w, h)
+        local bg = b:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0.45, 0.05, 0.05, 0.9)
+        AddBorder(b, 0.8, 0.6, 0.1, 0.8)
+        local t = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        t:SetPoint("CENTER")
+        t:SetText(label)
+    end
+    b:SetScript("OnClick", onClick)
+    return b
+end
+
+local function Pct(v) return string.format("%d%%", v * 100 + 0.5) end
+
+local function BuildSettings(parent)
+    local s = CreateFrame("Frame", nil, parent)
+    s:SetPoint("BOTTOMLEFT", 1, 1)
+    s:SetPoint("BOTTOMRIGHT", -1, 1)
+    s:SetHeight(SETTINGS_H)
+
+    local X = PAD
+    local COLW = 250
+
+    SectionHeader(s, "Display", X, -4)
+    CheckBox(s, "Show window", X, -24,
+        function() return db.miniShown end,
+        function(v) db.miniShown = v; UpdateMiniVisibility() end)
+    CheckBox(s, "Lock window position", X + COLW, -24,
+        function() return db.miniLocked end,
+        function(v) db.miniLocked = v; ApplyMiniLock() end)
+    CheckBox(s, "Show full rested only", X + COLW * 2, -24,
+        function() return db.fullOnly end,
+        function(v) db.fullOnly = v end)
+    CheckBox(s, "Show minimap button", X, -50,
+        function() return not db.hideMinimap end,
+        function(v)
+            db.hideMinimap = not v
+            if RestedAltsForeverMinimapButton then RestedAltsForeverMinimapButton:SetShown(v) end
+        end)
+    CheckBox(s, "Hide in raids", X + COLW, -50,
+        function() return db.hideInRaid end,
+        function(v) db.hideInRaid = v; UpdateMiniVisibility() end)
+    CheckBox(s, "Hide max level characters", X + COLW * 2, -50,
+        function() return db.hideMaxLevel end,
+        function(v) db.hideMaxLevel = v end)
+
+    SectionHeader(s, "Sort by", X, -86)
+    local sorts = { { "time", "Remaining time" }, { "name", "Character" }, { "rested", "Rested amount" } }
+    for i, opt in ipairs(sorts) do
+        CheckBox(s, opt[2], X + 3 + COLW * (i - 1), -106,
+            function() return (db.sortBy or "time") == opt[1] end,
+            function() db.sortBy = opt[1] end,
+            true)
+    end
+
+    SectionHeader(s, "Window", X, -138)
+    local SW, SGAP = 165, 180
+    Slider(s, "Background opacity", X, -158, SW, 0, 1, 0.05,
+        function() return db.bgAlpha or 0.75 end,
+        function(v) db.bgAlpha = v; ApplyAlpha(mini) end,
+        Pct)
+    Slider(s, "Width", X + SGAP, -158, SW, 100, 500, 10,
+        function() return (db.miniWidth or 0) > 0 and db.miniWidth or 100 end,
+        function(v) db.miniWidth = (v <= 100) and 0 or v end,
+        function(v) return v <= 100 and "Auto" or tostring(v) end)
+    Slider(s, "Height", X + SGAP * 2, -158, SW, 40, 600, 10,
+        function() return (db.miniHeight or 0) > 0 and db.miniHeight or 40 end,
+        function(v) db.miniHeight = (v <= 40) and 0 or v end,
+        function(v) return v <= 40 and "Auto" or tostring(v) end)
+    Slider(s, "Text scale", X + SGAP * 3, -158, SW, 0.5, 2, 0.05,
+        function() return db.textScale or 1 end,
+        function(v) db.textScale = v; ApplyMiniScale() end,
+        Pct)
+
+    local rescan = RedButton(s, "Rescan now", 110, 22, function()
+        EnsureLegacyLoaded()
+        UpdateLegacy(true)
+        RestedAltsForever_Refresh()
+    end)
+    rescan:SetPoint("TOPRIGHT", -PAD, -2)
+
+    return s
+end
+
+local function BuildFrame()
+    local width = ROW_X * 2 + CHECK_W
+    for _, col in ipairs(COLS) do width = width + col[2] end
+
+    local okF, f = pcall(CreateFrame, "Frame", "RestedAltsForeverFrame", UIParent, "BackdropTemplate")
+    if not okF or not f then f = RestedAltsForeverFrame or CreateFrame("Frame", "RestedAltsForeverFrame", UIParent) end
+    f:SetSize(width, 300)
+    f:SetPoint("CENTER")
+    f:SetMovable(true)
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:SetFrameStrata("DIALOG")
+    tinsert(UISpecialFrames, "RestedAltsForeverFrame")
+
+    if f.SetBackdrop then
+        f:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        f:SetBackdropColor(0, 0, 0, 0.85)
+        f:SetBackdropBorderColor(0.85, 0.85, 0.85, 1)
+    else
+        f.bg = f:CreateTexture(nil, "BACKGROUND")
+        f.bg:SetAllPoints()
+        AddBorder(f, 0.85, 0.85, 0.85, 1)
+    end
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", PAD, -10)
+    title:SetText("RestedAlts Forever")
+    title:SetTextColor(1, 0.82, 0)
+
+    local ok, close = pcall(CreateFrame, "Button", nil, f, "UIPanelCloseButton")
+    if ok and close then
+        close:SetSize(TITLE_H, TITLE_H)
+        close:SetPoint("TOPRIGHT", -3, -3)
+        close:SetScript("OnClick", function() f:Hide() end)
+    end
+
+    local okI, inset = pcall(CreateFrame, "Frame", nil, f, "BackdropTemplate")
+    if not okI or not inset then inset = CreateFrame("Frame", nil, f) end
+    inset:SetPoint("TOPLEFT", f, "TOPLEFT", INSET_X, HEADER_Y + 8)
+    inset:SetPoint("RIGHT", f, "RIGHT", -INSET_X, 0)
+    inset:SetHeight(60)
+    if inset.SetBackdrop then
+        inset:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        inset:SetBackdropColor(0, 0, 0, 0.35)
+        inset:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+    end
+    f.inset = inset
+
+    local cx = ROW_X + CHECK_W
+    for _, col in ipairs(COLS) do
+        local h = inset:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        h:SetPoint("TOPLEFT", f, "TOPLEFT", cx, HEADER_Y)
+        h:SetWidth(col[2] - 6); h:SetJustifyH("LEFT")
+        h:SetText(col[1])
+        h:SetTextColor(0.85, 0.85, 0.85)
+        cx = cx + col[2]
+    end
+
+    f.settings = BuildSettings(f)
+
+    f:SetScript("OnShow", function(self)
+        SyncControls()
+        self.ticker = C_Timer.NewTicker(5, function() RestedAltsForever_Refresh() end)
+    end)
+    f:SetScript("OnHide", function(self)
+        if self.ticker then self.ticker:Cancel(); self.ticker = nil end
+    end)
+    f:Hide()
+
+    frame = f
+    ApplyAlpha(f)
+    return f
+end
+
+local function GetRow(i)
+    if rows[i] then return rows[i] end
+    local row = CreateFrame("Frame", nil, frame)
+    row:SetPoint("TOPLEFT", frame, "TOPLEFT", ROW_X, ROWS_Y - (i - 1) * ROW_H)
+    row:SetPoint("RIGHT", frame, "RIGHT", -ROW_X, 0)
+    row:SetHeight(ROW_H)
+    row:SetFrameLevel(frame.inset:GetFrameLevel() + 1)
+    row:EnableMouse(true)
+
+    local stripe = row:CreateTexture(nil, "BACKGROUND")
+    stripe:SetAllPoints()
+    stripe:SetColorTexture(1, 1, 1, (i % 2 == 0) and 0.03 or 0)
+    local hover = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+    hover:SetAllPoints()
+    hover:SetColorTexture(1, 1, 1, 0.06)
+    hover:Hide()
+    row:SetScript("OnEnter", function() hover:Show() end)
+    row:SetScript("OnLeave", function() hover:Hide() end)
+
+    local r, x = { row = row }, CHECK_W
+    for c, col in ipairs(COLS) do
+        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("LEFT", row, "LEFT", x, (c == 3) and 2 or 0)
+        fs:SetWidth(col[2] - 6); fs:SetJustifyH("LEFT"); fs:SetWordWrap(false)
+        r[c] = fs
+        x = x + col[2]
+    end
+
+    local cb = MakeCheck(row, 20, false)
+    cb:SetPoint("LEFT", row, "LEFT", 0, 0)
+    cb:SetScript("OnEnter", function(self)
+        hover:Show()
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Show in overlay")
+        GameTooltip:Show()
+    end)
+    cb:SetScript("OnLeave", function() hover:Hide(); GameTooltip:Hide() end)
+    cb:SetScript("OnClick", function()
+        local c = r.key and db.chars[r.key]
+        if c then c.hidden = not c.hidden or nil end
+        RestedAltsForever_Refresh()
+    end)
+    r.check = cb
+
+    local restedX = CHECK_W + COLS[1][2] + COLS[2][2]
+    local track = row:CreateTexture(nil, "ARTWORK")
+    track:SetColorTexture(1, 1, 1, 0.08)
+    track:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", restedX, 3)
+    track:SetSize(COLS[3][2] - 14, 2)
+    local fill = row:CreateTexture(nil, "ARTWORK", nil, 1)
+    fill:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.9)
+    fill:SetPoint("TOPLEFT", track, "TOPLEFT")
+    fill:SetHeight(2)
+    r.track, r.fill = track, fill
+
+    rows[i] = r
+    return r
+end
+
+function RestedAltsForever_Refresh()
+    if not db then return end
+    if me then Snapshot() end
+    RefreshMini()
+    if not frame or not frame:IsShown() then return end
+    local curKey = CharKey()
+    local list = {}
+    for _, item in ipairs(SortedChars()) do
+        if item.est or not db.hideMaxLevel then list[#list + 1] = item end
+    end
+
+    for i, item in ipairs(list) do
+        local r, c = GetRow(i), item.c
+        local isCur = item.key == curKey
+        local est, cap, toFull = item.est, item.cap, item.toFull
+
+        r[1]:SetText(DisplayName(item.key, c.class) .. (isCur and (" " .. GOOD .. "(online)|r") or ""))
+        r[2]:SetText(DIM .. (c.level or "?") .. "|r")
+        if est then
+            r[3]:SetText(string.format("%d%%  " .. DIM .. "%.1f bubbles|r", math.min(100, math.floor(est / cap * 100 + 0.5)), est / c.xpMax * 20))
+            r[4]:SetText(item.full and (GOOD .. "full|r") or FormatDuration(toFull))
+            r.fill:SetWidth(math.max(1, r.track:GetWidth() * math.min(1, est / cap)))
+            r.track:Show(); r.fill:Show()
+        else
+            r[3]:SetText(DIM .. "max level|r"); r[4]:SetText("")
+            r.track:Hide(); r.fill:Hide()
+        end
+        if isCur then
+            r[5]:SetText(c.resting and (GOOD .. "Online: resting|r") or (WARN .. "Online: not resting|r"))
+        else
+            r[5]:SetText(c.resting and (GOOD .. "Logout: inn/city|r") or (BAD .. "Logout: outside|r"))
+        end
+        if c.wrRank == nil then
+            r[6]:SetText(DIM .. "?|r")
+        else
+            local max = c.wrMax or 5
+            local col = c.wrRank >= max and GOOD or (c.wrRank > 0 and WARN or BAD)
+            r[6]:SetText(col .. c.wrRank .. "/" .. max .. "|r")
+        end
+        if c.unspent == nil then
+            r[7]:SetText(DIM .. "?|r")
+        elseif c.unspent > 0 then
+            r[7]:SetText(WARN .. c.unspent .. " unspent|r")
+        else
+            r[7]:SetText(DIM .. "none|r")
+        end
+        r.key = item.key
+        r.check:SetOn(not c.hidden)
+        r.row:SetAlpha(c.hidden and 0.45 or 1)
+        r.row:Show()
+    end
+    for i = #list + 1, #rows do
+        rows[i].row:Hide()
+    end
+    local listH = math.max(1, #list) * ROW_H
+    frame.inset:SetHeight((HEADER_Y + 8 - ROWS_Y) + listH + 8)
+    frame:SetHeight(-ROWS_Y + listH + 8 + 16 + SETTINGS_H)
+end
+
+local function Toggle()
+    if not frame then BuildFrame() end
+    if frame:IsShown() then frame:Hide() else frame:Show(); RestedAltsForever_Refresh() end
+end
+
+function RestedAltsForever_OnCompartmentClick()
+    Toggle()
+end
+
+local function CreateMinimapButton()
+    if not Minimap then return end
+    local b = CreateFrame("Button", "RestedAltsForeverMinimapButton", Minimap)
+    b:SetSize(31, 31)
+    b:SetFrameStrata("MEDIUM")
+    b:SetFrameLevel(8)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:RegisterForDrag("LeftButton")
+    b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+    local overlay = b:CreateTexture(nil, "OVERLAY")
+    overlay:SetSize(53, 53)
+    overlay:SetPoint("TOPLEFT")
+    overlay:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+    local background = b:CreateTexture(nil, "BACKGROUND")
+    background:SetSize(20, 20)
+    background:SetPoint("TOPLEFT", 7, -5)
+    background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+
+    local icon = b:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(17, 17)
+    icon:SetPoint("TOPLEFT", 7, -6)
+    icon:SetTexture("Interface\\AddOns\\RestedAltsForever\\RestedAltsForever")
+
+    local function UpdatePos()
+        local a = math.rad(db.minimapAngle or 220)
+        local radius = (Minimap:GetWidth() / 2) + 5
+        b:ClearAllPoints()
+        b:SetPoint("CENTER", Minimap, "CENTER", math.cos(a) * radius, math.sin(a) * radius)
+    end
+
+    b:SetScript("OnDragStart", function(self)
+        self:SetScript("OnUpdate", function()
+            local mx, my = Minimap:GetCenter()
+            local cx, cy = GetCursorPosition()
+            local s = Minimap:GetEffectiveScale()
+            db.minimapAngle = math.deg(math.atan2(cy / s - my, cx / s - mx))
+            UpdatePos()
+        end)
+    end)
+    b:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+    b:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then ToggleMini() else Toggle() end
+    end)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("RestedAlts Forever")
+        GameTooltip:AddLine("Left-click: details & settings", 1, 1, 1)
+        GameTooltip:AddLine("Right-click: show/hide window", 1, 1, 1)
+        GameTooltip:AddLine("Drag: move button", 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    UpdatePos()
+    if db.hideMinimap then b:Hide() end
+end
+
+SLASH_RESTEDALTSFOREVER1, SLASH_RESTEDALTSFOREVER2 = "/ra", "/restedalts"
+SlashCmdList.RESTEDALTSFOREVER = function(msg)
+    local cmd = (msg or ""):match("^(%S*)")
+    cmd = cmd:lower()
+    if cmd == "" or cmd == "show" then
+        Toggle()
+    elseif cmd == "list" then
+        for _, item in ipairs(SortedChars()) do
+            local c = item.c
+            local est = item.est
+            Print(string.format("%s L%s  %s  %s  WR %s",
+                item.key, c.level or "?",
+                est and string.format("%.1f bubbles", est / c.xpMax * 20) or "max level",
+                c.resting and "inn" or "outside",
+                c.wrRank and (c.wrRank .. "/" .. (c.wrMax or 5)) or "?"))
+        end
+    elseif cmd == "scan" then
+        EnsureLegacyLoaded()
+        UpdateLegacy(true)
+        RestedAltsForever_Refresh()
+    elseif cmd == "minimap" then
+        db.hideMinimap = not db.hideMinimap
+        local b = RestedAltsForeverMinimapButton
+        if b then b:SetShown(not db.hideMinimap) end
+        SyncControls()
+        Print("Minimap button " .. (db.hideMinimap and "hidden" or "shown"))
+    else
+        Print("/ra - details & settings | /ra list | /ra scan | /ra minimap")
+    end
+end
+
+local VISIBILITY_EVENTS = {
+    PLAYER_ENTERING_WORLD = true, GROUP_ROSTER_UPDATE = true, ZONE_CHANGED_NEW_AREA = true,
+}
+
+local ev = CreateFrame("Frame")
+ev:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_LOGIN" then
+        RestedAltsForeverDB = RestedAltsForeverDB or {}
+        db = RestedAltsForeverDB
+        db.chars = db.chars or {}
+        db.outsideFactor = db.outsideFactor or DEFAULT_OUTSIDE
+        db.sortBy = db.sortBy or "time"
+        if db.hideMaxLevel == nil then db.hideMaxLevel = true end
+        local key = CharKey()
+        db.chars[key] = db.chars[key] or {}
+        me = db.chars[key]
+        Snapshot()
+        CreateMinimapButton()
+        UpdateMiniVisibility()
+        C_Timer.NewTicker(60, Snapshot)
+        Print("loaded. Type |cffffff00/ra|r or click the minimap button.")
+        EnsureLegacyLoaded()
+        C_Timer.After(3, function()
+            UpdateLegacy(false)
+            UpdateMiniVisibility()
+            RestedAltsForever_Refresh()
+        end)
+    elseif not me then
+        return
+    elseif event == "TRAIT_CONFIG_UPDATED" or event == "TRAIT_TREE_CURRENCY_INFO_UPDATED" then
+        UpdateLegacy(false)
+        Snapshot()
+        RestedAltsForever_Refresh()
+    elseif event == "GROUP_ROSTER_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
+        UpdateMiniVisibility()
+    else
+        Snapshot()
+        if VISIBILITY_EVENTS[event] then UpdateMiniVisibility() end
+        if event ~= "PLAYER_LOGOUT" then RestedAltsForever_Refresh() end
+    end
+end)
+
+for _, e in ipairs({
+    "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_XP_UPDATE", "UPDATE_EXHAUSTION",
+    "PLAYER_UPDATE_RESTING", "PLAYER_LEVEL_UP", "PLAYER_LOGOUT",
+    "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CURRENCY_INFO_UPDATED",
+    "GROUP_ROSTER_UPDATE", "ZONE_CHANGED_NEW_AREA",
+}) do
+    pcall(ev.RegisterEvent, ev, e)
+end

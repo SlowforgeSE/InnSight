@@ -1,0 +1,154 @@
+name: Release to CurseForge
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump (none = release the current .toc version, e.g. the first 1.0.0)
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
+      release_type:
+        description: Release type
+        type: choice
+        options: [release, beta, alpha]
+        default: release
+      changelog:
+        description: Changelog (Markdown)
+        type: string
+        default: "See the commit history for changes."
+      game_version:
+        description: WoW game version(s), comma-separated, e.g. 1.60.1 (names or CurseForge IDs)
+        type: string
+        default: "1.60.1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only release from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow on the main branch (current: $GITHUB_REF_NAME)."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bump version
+        id: ver
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          TOC="RestedAltsForever/RestedAltsForever.toc"
+          CUR="$(grep -m1 '^## Version:' "$TOC" | sed 's/^## Version:[[:space:]]*//' | tr -d '\r')"
+          if ! [[ "$CUR" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$CUR' in $TOC is not X.Y.Z"; exit 1
+          fi
+          IFS=. read -r MAJOR MINOR PATCH <<< "$CUR"
+          case "$BUMP" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+            none)  ;;
+          esac
+          NEW="$MAJOR.$MINOR.$PATCH"
+          if git rev-parse -q --verify "refs/tags/v$NEW" >/dev/null; then
+            echo "::error::v$NEW is already released (tag exists). Pick a bump other than '$BUMP'."; exit 1
+          fi
+          sed -i "s/^## Version:.*/## Version: $NEW/" "$TOC"
+          echo "Version: $CUR -> $NEW"
+          echo "version=$NEW" >> "$GITHUB_OUTPUT"
+
+      - name: Build zip
+        id: build
+        run: bash scripts/build-zip.sh
+
+      - name: Upload to CurseForge
+        env:
+          CF_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+          CF_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID }}
+          GAME_VERSIONS: ${{ inputs.game_version }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          CHANGELOG: ${{ inputs.changelog }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          ZIP: ${{ steps.build.outputs.zip }}
+        run: |
+          set -euo pipefail
+          : "${CF_API_TOKEN:?Add the CURSEFORGE_API_TOKEN repository secret}"
+          : "${CF_PROJECT_ID:?Add the CURSEFORGE_PROJECT_ID repository variable}"
+          API="https://wow.curseforge.com/api"
+
+          curl -sS --fail-with-body -H "X-Api-Token: $CF_API_TOKEN" "$API/game/versions" > versions.json
+          IDS=()
+          IFS=',' read -ra WANTED <<< "$GAME_VERSIONS"
+          for v in "${WANTED[@]}"; do
+            v="$(echo "$v" | xargs)"
+            [ -z "$v" ] && continue
+            if [[ "$v" =~ ^[0-9]+$ ]] && jq -e --argjson id "$v" 'any(.[]; .id == $id)' versions.json >/dev/null; then
+              IDS+=("$v"); continue
+            fi
+            mapfile -t MATCH < <(jq -r --arg n "$v" '.[] | select(.name == $n) | .id' versions.json)
+            if [ "${#MATCH[@]}" -eq 0 ]; then
+              echo "::error::CurseForge has no game version named '$v'. Closest matches:"
+              jq -r --arg n "$v" '.[] | select(.name | startswith($n | split(".")[0:2] | join("."))) | "\(.id)\t\(.name)\t(type \(.gameVersionTypeID))"' versions.json
+              exit 1
+            fi
+            if [ "${#MATCH[@]}" -gt 1 ]; then
+              echo "::error::'$v' matches several CurseForge game versions. Use the ID of the WoW: Forever one instead:"
+              jq -r --arg n "$v" '.[] | select(.name == $n) | "\(.id)\t\(.name)\t(type \(.gameVersionTypeID))"' versions.json
+              exit 1
+            fi
+            echo "Game version $v -> CurseForge ID ${MATCH[0]}"
+            IDS+=("${MATCH[0]}")
+          done
+          if [ "${#IDS[@]}" -eq 0 ]; then
+            echo "::error::No game version given."; exit 1
+          fi
+          VERSION_IDS="$(IFS=,; echo "${IDS[*]}")"
+
+          jq -n \
+            --arg changelog "$CHANGELOG" \
+            --arg name "RestedAlts Forever $VERSION" \
+            --arg type "$RELEASE_TYPE" \
+            --argjson versions "[$VERSION_IDS]" \
+            '{changelog: $changelog, changelogType: "markdown", displayName: $name,
+              gameVersions: $versions, releaseType: $type}' > metadata.json
+          cat metadata.json
+
+          curl -sS --fail-with-body \
+            -H "X-Api-Token: $CF_API_TOKEN" \
+            -F "metadata=<metadata.json" \
+            -F "file=@$ZIP" \
+            "$API/projects/$CF_PROJECT_ID/upload-file"
+          echo
+          echo "Uploaded $ZIP to CurseForge project $CF_PROJECT_ID as $RELEASE_TYPE."
+
+      - name: Commit version and tag
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet; then
+            git commit -am "Release v$VERSION"
+            git push origin HEAD:main
+          fi
+          git tag -a "v$VERSION" -m "RestedAlts Forever v$VERSION"
+          git push origin "v$VERSION"
+
+      - name: Keep the released zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: ${{ steps.build.outputs.zip }}

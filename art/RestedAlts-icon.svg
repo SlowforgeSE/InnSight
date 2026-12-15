@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="sky" cx="40%" cy="32%" r="80%">
+      <stop offset="0" stop-color="#3b2d86"/>
+      <stop offset="0.55" stop-color="#1b1548"/>
+      <stop offset="1" stop-color="#07051a"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffd877" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffd877" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="moon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff3c4"/>
+      <stop offset="0.5" stop-color="#ffd25e"/>
+      <stop offset="1" stop-color="#d98a1f"/>
+    </linearGradient>
+    <mask id="crescent">
+      <rect width="256" height="256" fill="#000"/>
+      <circle cx="96" cy="92" r="60" fill="#fff"/>
+      <circle cx="128" cy="70" r="52" fill="#000"/>
+    </mask>
+    <linearGradient id="xp" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c58cff"/>
+      <stop offset="0.5" stop-color="#8a3df0"/>
+      <stop offset="1" stop-color="#4a1694"/>
+    </linearGradient>
+    <linearGradient id="rest" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9cd2ff"/>
+      <stop offset="0.5" stop-color="#3f8cff"/>
+      <stop offset="1" stop-color="#173f9e"/>
+    </linearGradient>
+    <linearGradient id="vignette" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.45"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="256" height="256" fill="url(#sky)"/>
+  <g fill="#fff">
+    <circle cx="208" cy="30" r="3"/>
+    <circle cx="30" cy="32" r="2.2" opacity="0.8"/>
+    <circle cx="176" cy="122" r="2.4" opacity="0.7"/>
+    <circle cx="232" cy="110" r="2" opacity="0.6"/>
+    <circle cx="48" cy="150" r="2" opacity="0.6"/>
+    <path d="M168 40 l3 9 9 3 -9 3 -3 9 -3 -9 -9 -3 9 -3z" opacity="0.9"/>
+  </g>
+
+  <circle cx="92" cy="96" r="88" fill="url(#glow)"/>
+  <g mask="url(#crescent)">
+    <circle cx="96" cy="92" r="60" fill="url(#moon)"/>
+    <circle cx="70" cy="118" r="9" fill="#d4891f" opacity="0.35"/>
+    <circle cx="52" cy="84" r="6" fill="#d4891f" opacity="0.3"/>
+  </g>
+  <circle cx="96" cy="92" r="60" fill="none" stroke="#7a4310" stroke-width="3" mask="url(#crescent)" opacity="0.6"/>
+
+  <g font-family="Georgia, 'Times New Roman', serif" font-weight="bold" fill="#e6f1ff"
+     stroke="#0b0a2a" stroke-width="7" paint-order="stroke" stroke-linejoin="round">
+    <text x="142" y="146" font-size="56">Z</text>
+    <text x="184" y="104" font-size="42">Z</text>
+    <text x="214" y="70" font-size="30">z</text>
+  </g>
+
+  <g stroke-linejoin="round">
+    <rect x="22" y="164" width="212" height="76" rx="8" fill="#05040f" opacity="0.75"/>
+    <rect x="30" y="171" width="196" height="16" rx="3" fill="#12102a" stroke="#c9a24a" stroke-width="2.5"/>
+    <rect x="32" y="173" width="120" height="12" rx="2" fill="url(#xp)"/>
+    <rect x="152" y="173" width="58" height="12" fill="url(#rest)" opacity="0.9"/>
+    <rect x="30" y="194" width="196" height="16" rx="3" fill="#12102a" stroke="#c9a24a" stroke-width="2.5"/>
+    <rect x="32" y="196" width="72" height="12" rx="2" fill="url(#xp)"/>
+    <rect x="104" y="196" width="120" height="12" rx="2" fill="url(#rest)" opacity="0.9"/>
+    <rect x="30" y="217" width="196" height="16" rx="3" fill="#12102a" stroke="#c9a24a" stroke-width="2.5"/>
+    <rect x="32" y="219" width="156" height="12" rx="2" fill="url(#xp)"/>
+    <rect x="188" y="219" width="18" height="12" fill="url(#rest)" opacity="0.9"/>
+  </g>
+
+  <rect width="256" height="256" fill="url(#vignette)" opacity="0.5"/>
+  <rect x="3" y="3" width="250" height="250" fill="none" stroke="#000" stroke-opacity="0.55" stroke-width="6"/>
+  <rect x="7" y="7" width="242" height="242" fill="none" stroke="#fff" stroke-opacity="0.08" stroke-width="2"/>
+</svg>
