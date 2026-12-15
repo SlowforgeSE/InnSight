@@ -274,6 +274,7 @@ local function BuildMini()
     title:SetTextColor(1, 0.82, 0)
     f.title = title
 
+    f:Hide()
     f:SetScript("OnShow", function(self)
         self.ticker = C_Timer.NewTicker(5, function() InnSight_Refresh() end)
     end)
@@ -283,7 +284,6 @@ local function BuildMini()
             Print("overlay was closed by something else:\n" .. (debugstack and debugstack(2, 4, 0) or "?"))
         end
     end)
-    f:Hide()
 
     mini = f
     ApplyAlpha(f)
