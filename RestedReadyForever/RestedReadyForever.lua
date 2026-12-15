@@ -12,7 +12,7 @@ local DEFAULT_OUTSIDE   = 0.25
 local db, me
 
 local function Print(msg)
-    DEFAULT_CHAT_FRAME:AddMessage("|cffffd100RestedAlts Forever|r: " .. tostring(msg))
+    DEFAULT_CHAT_FRAME:AddMessage("|cffffd100RestedReady Forever|r: " .. tostring(msg))
 end
 
 local function SpellName(spellID)
@@ -110,7 +110,7 @@ local function UpdateLegacy(verbose)
     if not me then return end
     local anyConfig, found, rank, maxRank, unspent = ScanLegacy()
     if not anyConfig then
-        if verbose then Print("Legacy data not available yet (open the Legacy panel once, then /ra scan).") end
+        if verbose then Print("Legacy data not available yet (open the Legacy panel once, then /rr scan).") end
         return
     end
     me.legacyScanned = time()
@@ -243,7 +243,7 @@ local function ApplyMiniScale()
 end
 
 local function BuildMini()
-    local f = CreateFrame("Frame", "RestedAltsForeverMini", UIParent)
+    local f = CreateFrame("Frame", "RestedReadyForeverMini", UIParent)
     f:SetSize(160, 60)
     local p = db.miniPos
     if p then
@@ -270,12 +270,12 @@ local function BuildMini()
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", MINI_PAD, -MINI_PAD)
-    title:SetText("RestedAlts Forever")
+    title:SetText("RestedReady Forever")
     title:SetTextColor(1, 0.82, 0)
     f.title = title
 
     f:SetScript("OnShow", function(self)
-        self.ticker = C_Timer.NewTicker(5, function() RestedAltsForever_Refresh() end)
+        self.ticker = C_Timer.NewTicker(5, function() RestedReadyForever_Refresh() end)
     end)
     f:SetScript("OnHide", function(self)
         if self.ticker then self.ticker:Cancel(); self.ticker = nil end
@@ -411,7 +411,7 @@ local function CheckBox(parent, label, x, y, get, set, radio)
     b:SetScript("OnClick", function()
         set(not get())
         SyncControls()
-        RestedAltsForever_Refresh()
+        RestedReadyForever_Refresh()
     end)
     b.Sync = function() b:SetOn(get()) end
     controls[#controls + 1] = b
@@ -455,7 +455,7 @@ local function Slider(parent, label, x, y, w, minV, maxV, step, get, set, fmt)
         v = snap(v)
         set(v)
         show(v)
-        RestedAltsForever_Refresh()
+        RestedReadyForever_Refresh()
     end)
     s:SetScript("OnMouseWheel", function(self, delta)
         self:SetValue(math.max(minV, math.min(maxV, self:GetValue() + delta * step)))
@@ -515,7 +515,7 @@ local function BuildSettings(parent)
         function() return not db.hideMinimap end,
         function(v)
             db.hideMinimap = not v
-            if RestedAltsForeverMinimapButton then RestedAltsForeverMinimapButton:SetShown(v) end
+            if RestedReadyForeverMinimapButton then RestedReadyForeverMinimapButton:SetShown(v) end
         end)
     CheckBox(s, "Hide in raids", X + COLW, -50,
         function() return db.hideInRaid end,
@@ -555,7 +555,7 @@ local function BuildSettings(parent)
     local rescan = RedButton(s, "Rescan now", 110, 22, function()
         EnsureLegacyLoaded()
         UpdateLegacy(true)
-        RestedAltsForever_Refresh()
+        RestedReadyForever_Refresh()
     end)
     rescan:SetPoint("TOPRIGHT", -PAD, -2)
 
@@ -566,8 +566,8 @@ local function BuildFrame()
     local width = ROW_X * 2 + CHECK_W
     for _, col in ipairs(COLS) do width = width + col[2] end
 
-    local okF, f = pcall(CreateFrame, "Frame", "RestedAltsForeverFrame", UIParent, "BackdropTemplate")
-    if not okF or not f then f = RestedAltsForeverFrame or CreateFrame("Frame", "RestedAltsForeverFrame", UIParent) end
+    local okF, f = pcall(CreateFrame, "Frame", "RestedReadyForeverFrame", UIParent, "BackdropTemplate")
+    if not okF or not f then f = RestedReadyForeverFrame or CreateFrame("Frame", "RestedReadyForeverFrame", UIParent) end
     f:SetSize(width, 300)
     f:SetPoint("CENTER")
     f:SetMovable(true)
@@ -577,7 +577,7 @@ local function BuildFrame()
     f:SetScript("OnDragStart", f.StartMoving)
     f:SetScript("OnDragStop", f.StopMovingOrSizing)
     f:SetFrameStrata("DIALOG")
-    tinsert(UISpecialFrames, "RestedAltsForeverFrame")
+    tinsert(UISpecialFrames, "RestedReadyForeverFrame")
 
     if f.SetBackdrop then
         f:SetBackdrop({
@@ -595,7 +595,7 @@ local function BuildFrame()
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", PAD, -10)
-    title:SetText("RestedAlts Forever")
+    title:SetText("RestedReady Forever")
     title:SetTextColor(1, 0.82, 0)
 
     local ok, close = pcall(CreateFrame, "Button", nil, f, "UIPanelCloseButton")
@@ -635,7 +635,7 @@ local function BuildFrame()
 
     f:SetScript("OnShow", function(self)
         SyncControls()
-        self.ticker = C_Timer.NewTicker(5, function() RestedAltsForever_Refresh() end)
+        self.ticker = C_Timer.NewTicker(5, function() RestedReadyForever_Refresh() end)
     end)
     f:SetScript("OnHide", function(self)
         if self.ticker then self.ticker:Cancel(); self.ticker = nil end
@@ -687,7 +687,7 @@ local function GetRow(i)
     cb:SetScript("OnClick", function()
         local c = r.key and db.chars[r.key]
         if c then c.hidden = not c.hidden or nil end
-        RestedAltsForever_Refresh()
+        RestedReadyForever_Refresh()
     end)
     r.check = cb
 
@@ -706,7 +706,7 @@ local function GetRow(i)
     return r
 end
 
-function RestedAltsForever_Refresh()
+function RestedReadyForever_Refresh()
     if not db then return end
     if me then Snapshot() end
     RefreshMini()
@@ -767,16 +767,16 @@ end
 
 local function Toggle()
     if not frame then BuildFrame() end
-    if frame:IsShown() then frame:Hide() else frame:Show(); RestedAltsForever_Refresh() end
+    if frame:IsShown() then frame:Hide() else frame:Show(); RestedReadyForever_Refresh() end
 end
 
-function RestedAltsForever_OnCompartmentClick()
+function RestedReadyForever_OnCompartmentClick()
     Toggle()
 end
 
 local function CreateMinimapButton()
     if not Minimap then return end
-    local b = CreateFrame("Button", "RestedAltsForeverMinimapButton", Minimap)
+    local b = CreateFrame("Button", "RestedReadyForeverMinimapButton", Minimap)
     b:SetSize(31, 31)
     b:SetFrameStrata("MEDIUM")
     b:SetFrameLevel(8)
@@ -797,7 +797,7 @@ local function CreateMinimapButton()
     local icon = b:CreateTexture(nil, "ARTWORK")
     icon:SetSize(17, 17)
     icon:SetPoint("TOPLEFT", 7, -6)
-    icon:SetTexture("Interface\\AddOns\\RestedAltsForever\\RestedAltsForever")
+    icon:SetTexture("Interface\\AddOns\\RestedReadyForever\\RestedReadyForever")
 
     local function UpdatePos()
         local a = math.rad(db.minimapAngle or 220)
@@ -821,7 +821,7 @@ local function CreateMinimapButton()
     end)
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("RestedAlts Forever")
+        GameTooltip:AddLine("RestedReady Forever")
         GameTooltip:AddLine("Left-click: details & settings", 1, 1, 1)
         GameTooltip:AddLine("Right-click: show/hide window", 1, 1, 1)
         GameTooltip:AddLine("Drag: move button", 0.6, 0.6, 0.6)
@@ -833,8 +833,8 @@ local function CreateMinimapButton()
     if db.hideMinimap then b:Hide() end
 end
 
-SLASH_RESTEDALTSFOREVER1, SLASH_RESTEDALTSFOREVER2 = "/ra", "/restedalts"
-SlashCmdList.RESTEDALTSFOREVER = function(msg)
+SLASH_RESTEDREADYFOREVER1, SLASH_RESTEDREADYFOREVER2 = "/rr", "/restedready"
+SlashCmdList.RESTEDREADYFOREVER = function(msg)
     local cmd = (msg or ""):match("^(%S*)")
     cmd = cmd:lower()
     if cmd == "" or cmd == "show" then
@@ -852,15 +852,15 @@ SlashCmdList.RESTEDALTSFOREVER = function(msg)
     elseif cmd == "scan" then
         EnsureLegacyLoaded()
         UpdateLegacy(true)
-        RestedAltsForever_Refresh()
+        RestedReadyForever_Refresh()
     elseif cmd == "minimap" then
         db.hideMinimap = not db.hideMinimap
-        local b = RestedAltsForeverMinimapButton
+        local b = RestedReadyForeverMinimapButton
         if b then b:SetShown(not db.hideMinimap) end
         SyncControls()
         Print("Minimap button " .. (db.hideMinimap and "hidden" or "shown"))
     else
-        Print("/ra - details & settings | /ra list | /ra scan | /ra minimap")
+        Print("/rr - details & settings | /rr list | /rr scan | /rr minimap")
     end
 end
 
@@ -871,8 +871,8 @@ local VISIBILITY_EVENTS = {
 local ev = CreateFrame("Frame")
 ev:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
-        RestedAltsForeverDB = RestedAltsForeverDB or {}
-        db = RestedAltsForeverDB
+        RestedReadyForeverDB = RestedReadyForeverDB or {}
+        db = RestedReadyForeverDB
         db.chars = db.chars or {}
         db.outsideFactor = db.outsideFactor or DEFAULT_OUTSIDE
         db.sortBy = db.sortBy or "time"
@@ -884,25 +884,25 @@ ev:SetScript("OnEvent", function(_, event)
         CreateMinimapButton()
         UpdateMiniVisibility()
         C_Timer.NewTicker(60, Snapshot)
-        Print("loaded. Type |cffffff00/ra|r or click the minimap button.")
+        Print("loaded. Type |cffffff00/rr|r or click the minimap button.")
         EnsureLegacyLoaded()
         C_Timer.After(3, function()
             UpdateLegacy(false)
             UpdateMiniVisibility()
-            RestedAltsForever_Refresh()
+            RestedReadyForever_Refresh()
         end)
     elseif not me then
         return
     elseif event == "TRAIT_CONFIG_UPDATED" or event == "TRAIT_TREE_CURRENCY_INFO_UPDATED" then
         UpdateLegacy(false)
         Snapshot()
-        RestedAltsForever_Refresh()
+        RestedReadyForever_Refresh()
     elseif event == "GROUP_ROSTER_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
         UpdateMiniVisibility()
     else
         Snapshot()
         if VISIBILITY_EVENTS[event] then UpdateMiniVisibility() end
-        if event ~= "PLAYER_LOGOUT" then RestedAltsForever_Refresh() end
+        if event ~= "PLAYER_LOGOUT" then RestedReadyForever_Refresh() end
     end
 end)
 
