@@ -174,7 +174,7 @@ local TITLE_H    = 28
 local HEADER_Y   = -(TITLE_H + 18)
 local ROWS_Y     = HEADER_Y - 16
 local CHECK_W    = 24
-local SETTINGS_H = 204
+local SETTINGS_H = 266
 local ACCENT     = { 0.85, 0.85, 0.85 }
 local GOOD, WARN, BAD, DIM = "|cff5ee08a", "|cfff2c94c", "|cffff6b6b", "|cff7a7f87"
 
@@ -533,21 +533,34 @@ local function BuildSettings(parent)
             true)
     end
 
-    SectionHeader(s, "Window", X, -138)
+    SectionHeader(s, "Alerts", X, -138)
+    CheckBox(s, "Login summary", X, -160,
+        function() return db.loginSummary end,
+        function(v) db.loginSummary = v end)
+    CheckBox(s, "Logout warning outside inn/city", X + COLW, -160,
+        function() return db.logoutWarning end,
+        function(v) db.logoutWarning = v end)
+    Slider(s, "Also list alts full within", X + COLW * 2, -156, 165, 0, 48, 1,
+        function() return db.soonHours or 0 end,
+        function(v) db.soonHours = v end,
+        function(v) return v <= 0 and "Off" or (v .. "h") end)
+
+    local WY = -200
+    SectionHeader(s, "Window", X, WY)
     local SW, SGAP = 165, 180
-    Slider(s, "Background opacity", X, -158, SW, 0, 1, 0.05,
+    Slider(s, "Background opacity", X, WY - 20, SW, 0, 1, 0.05,
         function() return db.bgAlpha or 0.75 end,
         function(v) db.bgAlpha = v; ApplyAlpha(mini) end,
         Pct)
-    Slider(s, "Width", X + SGAP, -158, SW, 100, 500, 10,
+    Slider(s, "Width", X + SGAP, WY - 20, SW, 100, 500, 10,
         function() return (db.miniWidth or 0) > 0 and db.miniWidth or 100 end,
         function(v) db.miniWidth = (v <= 100) and 0 or v end,
         function(v) return v <= 100 and "Auto" or tostring(v) end)
-    Slider(s, "Height", X + SGAP * 2, -158, SW, 40, 600, 10,
+    Slider(s, "Height", X + SGAP * 2, WY - 20, SW, 40, 600, 10,
         function() return (db.miniHeight or 0) > 0 and db.miniHeight or 40 end,
         function(v) db.miniHeight = (v <= 40) and 0 or v end,
         function(v) return v <= 40 and "Auto" or tostring(v) end)
-    Slider(s, "Text scale", X + SGAP * 3, -158, SW, 0.5, 2, 0.05,
+    Slider(s, "Text scale", X + SGAP * 3, WY - 20, SW, 0.5, 2, 0.05,
         function() return db.textScale or 1 end,
         function(v) db.textScale = v; ApplyMiniScale() end,
         Pct)
@@ -833,6 +846,55 @@ local function CreateMinimapButton()
     if db.hideMinimap then b:Hide() end
 end
 
+local function LoginSummary(always)
+    local curKey = CharKey()
+    local within = (db.soonHours or 0) * 3600
+    local full, soon, nextItem = {}, {}, nil
+    for _, item in ipairs(SortedChars()) do
+        if item.key ~= curKey and item.est and not item.c.hidden then
+            local name = DisplayName(item.key, item.c.class)
+            if item.full then
+                full[#full + 1] = name
+            elseif within > 0 and item.remain <= within then
+                soon[#soon + 1] = name .. " " .. DIM .. FormatDuration(item.remain) .. "|r"
+            elseif not nextItem or item.remain < nextItem.remain then
+                nextItem = item
+            end
+        end
+    end
+    if #full > 0 then
+        Print(GOOD .. "Fully rested:|r " .. table.concat(full, ", "))
+    end
+    if #soon > 0 then
+        Print(WARN .. "Full within " .. db.soonHours .. "h:|r " .. table.concat(soon, ", "))
+    end
+    if #full == 0 and #soon == 0 and (nextItem or always) then
+        if nextItem then
+            Print("No alts fully rested yet. Next: " .. DisplayName(nextItem.key, nextItem.c.class)
+                .. " in " .. FormatDuration(nextItem.remain))
+        else
+            Print("No alts to report.")
+        end
+    end
+end
+
+local lastWarn
+local function LogoutWarning()
+    if not db.logoutWarning or not me or IsResting() then return end
+    if lastWarn and GetTime() - lastWarn < 10 then return end
+    Snapshot()
+    local est, cap, toFull = Estimate(me, true)
+    if not est or not toFull or est >= cap - 1 then return end
+    lastWarn = GetTime()
+    local factor = db.outsideFactor or DEFAULT_OUTSIDE
+    Print(BAD .. "You are logging out outside an inn or city.|r Rest builds at "
+        .. Pct(factor) .. " speed here: full in " .. FormatDuration(toFull)
+        .. " instead of " .. FormatDuration(toFull * factor) .. " in a rested area.")
+    if UIErrorsFrame then
+        UIErrorsFrame:AddMessage("Not in a rested area: rest will build slowly", 1, 0.42, 0.42)
+    end
+end
+
 SLASH_RESTEDREADYFOREVER1, SLASH_RESTEDREADYFOREVER2 = "/rr", "/restedready"
 SlashCmdList.RESTEDREADYFOREVER = function(msg)
     local cmd = (msg or ""):match("^(%S*)")
@@ -853,6 +915,8 @@ SlashCmdList.RESTEDREADYFOREVER = function(msg)
         EnsureLegacyLoaded()
         UpdateLegacy(true)
         RestedReadyForever_Refresh()
+    elseif cmd == "summary" then
+        LoginSummary(true)
     elseif cmd == "minimap" then
         db.hideMinimap = not db.hideMinimap
         local b = RestedReadyForeverMinimapButton
@@ -860,7 +924,7 @@ SlashCmdList.RESTEDREADYFOREVER = function(msg)
         SyncControls()
         Print("Minimap button " .. (db.hideMinimap and "hidden" or "shown"))
     else
-        Print("/rr - details & settings | /rr list | /rr scan | /rr minimap")
+        Print("/rr - details & settings | /rr list | /rr summary | /rr scan | /rr minimap")
     end
 end
 
@@ -869,7 +933,7 @@ local VISIBILITY_EVENTS = {
 }
 
 local ev = CreateFrame("Frame")
-ev:SetScript("OnEvent", function(_, event)
+ev:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_LOGIN" then
         RestedReadyForeverDB = RestedReadyForeverDB or {}
         db = RestedReadyForeverDB
@@ -877,6 +941,9 @@ ev:SetScript("OnEvent", function(_, event)
         db.outsideFactor = db.outsideFactor or DEFAULT_OUTSIDE
         db.sortBy = db.sortBy or "time"
         if db.hideMaxLevel == nil then db.hideMaxLevel = true end
+        if db.loginSummary == nil then db.loginSummary = true end
+        if db.logoutWarning == nil then db.logoutWarning = true end
+        db.soonHours = db.soonHours or 0
         local key = CharKey()
         db.chars[key] = db.chars[key] or {}
         me = db.chars[key]
@@ -899,7 +966,12 @@ ev:SetScript("OnEvent", function(_, event)
         RestedReadyForever_Refresh()
     elseif event == "GROUP_ROSTER_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
         UpdateMiniVisibility()
+    elseif event == "PLAYER_CAMPING" or event == "PLAYER_QUITING" then
+        LogoutWarning()
     else
+        if event == "PLAYER_ENTERING_WORLD" and arg1 and db.loginSummary then
+            C_Timer.After(5, function() LoginSummary(false) end)
+        end
         Snapshot()
         if VISIBILITY_EVENTS[event] then UpdateMiniVisibility() end
         if event ~= "PLAYER_LOGOUT" then RestedReadyForever_Refresh() end
@@ -910,7 +982,13 @@ for _, e in ipairs({
     "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_XP_UPDATE", "UPDATE_EXHAUSTION",
     "PLAYER_UPDATE_RESTING", "PLAYER_LEVEL_UP", "PLAYER_LOGOUT",
     "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CURRENCY_INFO_UPDATED",
-    "GROUP_ROSTER_UPDATE", "ZONE_CHANGED_NEW_AREA",
+    "GROUP_ROSTER_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_CAMPING", "PLAYER_QUITING",
 }) do
     pcall(ev.RegisterEvent, ev, e)
+end
+
+for _, fn in ipairs({ "Logout", "Quit" }) do
+    if _G[fn] then
+        pcall(hooksecurefunc, fn, function() if db and me then LogoutWarning() end end)
+    end
 end
