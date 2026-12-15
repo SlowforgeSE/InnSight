@@ -2,7 +2,7 @@
 ## Title: RestedReady Forever
 ## Notes: Tracks rested XP, inn logout status and the Well Rested Legacy perk across your characters.
 ## Author: ungkevin97
-## Version: 1.0.0
+## Version: 1.0.1
 ## IconTexture: Interface\AddOns\RestedReadyForever\RestedReadyForever
 ## SavedVariables: RestedReadyForeverDB
 ## AddonCompartmentFunc: RestedReadyForever_OnCompartmentClick
