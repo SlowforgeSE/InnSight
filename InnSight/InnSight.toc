@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: InnSight
+## Notes: Tracks rested XP, inn logout status and the Well Rested Legacy perk across your characters.
+## Author: ungkevin97
+## Version: 1.0.0
+## IconTexture: Interface\AddOns\InnSight\InnSight
+## SavedVariables: InnSightDB
+## AddonCompartmentFunc: InnSight_OnCompartmentClick
+
+InnSight.lua
