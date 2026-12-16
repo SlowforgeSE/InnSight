@@ -33,18 +33,33 @@ local function SafeCall(fn, ...)
     if ok then return a, b, c end
 end
 
-local function CharKey()
+local function NonEmpty(v)
+    if v and v ~= "" then return v end
+end
+
+local function NameKey()
     local name, realm = UnitFullName("player")
-    realm = realm or GetRealmName()
+    realm = NonEmpty(realm) or GetRealmName()
     return name .. "-" .. (realm or "?")
 end
 
-local function DisplayName(key, class)
-    local name, realm = key:match("^([^-]+)-(.+)$")
+local function CharKey()
+    return NonEmpty(UnitGUID("player")) or NameKey()
+end
+
+local function PlainName(key, c)
+    if c and c.name then
+        return c.name .. (c.suffix and (" " .. c.suffix) or "")
+    end
+    local name, realm = key:match("^([^-]+)-(.*)$")
     name = name or key
-    local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
-    local col = c and string.format("|cff%02x%02x%02x", c.r * 255, c.g * 255, c.b * 255) or "|cffffffff"
-    return col .. name .. (realm and (" " .. realm) or "") .. "|r"
+    return name .. (NonEmpty(realm) and (" " .. realm) or "")
+end
+
+local function DisplayName(key, c)
+    local cc = c and c.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[c.class]
+    local col = cc and string.format("|cff%02x%02x%02x", cc.r * 255, cc.g * 255, cc.b * 255) or "|cffffffff"
+    return col .. PlainName(key, c) .. "|r"
 end
 
 local function FormatDuration(sec)
@@ -137,6 +152,11 @@ local function Snapshot()
     if level <= 0 or (not atMax and (not xpMax or xpMax <= 0)) then return end
 
     local _, class = UnitClass("player")
+    local first, second = UnitName("player")
+    if NonEmpty(first) then
+        me.name   = first
+        me.suffix = NonEmpty(second) or NonEmpty(GetRealmName())
+    end
     me.class    = class
     me.level    = level
     me.atMax    = atMax
@@ -214,19 +234,20 @@ local function SortedChars()
         local est, cap, toFull = Estimate(c, key == curKey)
         local full = est and est >= cap - 1 or false
         list[#list + 1] = {
-            key = key, c = c, est = est, cap = cap, toFull = toFull, full = full,
+            key = key, label = PlainName(key, c), c = c, est = est, cap = cap, toFull = toFull, full = full,
             pct = est and est / c.xpMax or -1,
             remain = est and (full and 0 or (toFull or math.huge)) or math.huge,
         }
     end
     local by = db.sortBy or "time"
     table.sort(list, function(a, b)
-        if by == "name" then return a.key < b.key end
+        if by == "name" and a.label ~= b.label then return a.label < b.label end
         if by == "rested" then
             if a.pct ~= b.pct then return a.pct > b.pct end
         elseif a.remain ~= b.remain then
             return a.remain < b.remain
         end
+        if a.label ~= b.label then return a.label < b.label end
         return a.key < b.key
     end)
     return list
@@ -314,7 +335,7 @@ local function RefreshMini()
             n = n + 1
             local r = GetMiniRow(n)
             r.name:SetWidth(0)
-            r.name:SetText(DisplayName(item.key, item.c.class))
+            r.name:SetText(DisplayName(item.key, item.c))
             if isMax then
                 r.full:SetText(DIM .. "max|r")
             else
@@ -735,7 +756,7 @@ function InnSight_Refresh()
         local isCur = item.key == curKey
         local est, cap, toFull = item.est, item.cap, item.toFull
 
-        r[1]:SetText(DisplayName(item.key, c.class) .. (isCur and (" " .. GOOD .. "(online)|r") or ""))
+        r[1]:SetText(DisplayName(item.key, c) .. (isCur and (" " .. GOOD .. "(online)|r") or ""))
         r[2]:SetText(DIM .. (c.level or "?") .. "|r")
         if est then
             r[3]:SetText(string.format("%d%%  " .. DIM .. "%.1f bubbles|r", math.min(100, math.floor(est / cap * 100 + 0.5)), est / c.xpMax * 20))
@@ -852,7 +873,7 @@ local function LoginSummary(always)
     local full, soon, nextItem = {}, {}, nil
     for _, item in ipairs(SortedChars()) do
         if item.key ~= curKey and item.est and not item.c.hidden then
-            local name = DisplayName(item.key, item.c.class)
+            local name = DisplayName(item.key, item.c)
             if item.full then
                 full[#full + 1] = name
             elseif within > 0 and item.remain <= within then
@@ -870,7 +891,7 @@ local function LoginSummary(always)
     end
     if #full == 0 and #soon == 0 and (nextItem or always) then
         if nextItem then
-            Print("No alts fully rested yet. Next: " .. DisplayName(nextItem.key, nextItem.c.class)
+            Print("No alts fully rested yet. Next: " .. DisplayName(nextItem.key, nextItem.c)
                 .. " in " .. FormatDuration(nextItem.remain))
         else
             Print("No alts to report.")
@@ -906,7 +927,7 @@ SlashCmdList.INNSIGHT = function(msg)
             local c = item.c
             local est = item.est
             Print(string.format("%s L%s  %s  %s  WR %s",
-                item.key, c.level or "?",
+                item.label, c.level or "?",
                 est and string.format("%.1f bubbles", est / c.xpMax * 20) or "max level",
                 c.resting and "inn" or "outside",
                 c.wrRank and (c.wrRank .. "/" .. (c.wrMax or 5)) or "?"))
@@ -944,7 +965,10 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         if db.loginSummary == nil then db.loginSummary = true end
         if db.logoutWarning == nil then db.logoutWarning = true end
         db.soonHours = db.soonHours or 0
-        local key = CharKey()
+        local key, old = CharKey(), NameKey()
+        if key ~= old and db.chars[old] and not db.chars[key] then
+            db.chars[key], db.chars[old] = db.chars[old], nil
+        end
         db.chars[key] = db.chars[key] or {}
         me = db.chars[key]
         Snapshot()
