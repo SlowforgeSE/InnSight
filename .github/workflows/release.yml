@@ -14,7 +14,7 @@ on:
         options: [release, beta, alpha]
         default: release
       changelog:
-        description: Changelog (Markdown)
+        description: "Changelog (Markdown). Separate bullet points with |, e.g. Fixed X | Added Y"
         type: string
         default: "See the commit history for changes."
       game_version:
@@ -115,6 +115,17 @@ jobs:
             echo "::error::No game version given."; exit 1
           fi
           VERSION_IDS="$(IFS=,; echo "${IDS[*]}")"
+
+          if [[ "$CHANGELOG" == *"|"* ]]; then
+            NOTES=""
+            IFS='|' read -ra ITEMS <<< "$CHANGELOG"
+            for item in "${ITEMS[@]}"; do
+              item="$(echo "$item" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^[-*][[:space:]]*//')"
+              [ -z "$item" ] && continue
+              NOTES+="- $item"$'\n'
+            done
+            CHANGELOG="$NOTES"
+          fi
 
           jq -n \
             --arg changelog "$CHANGELOG" \
