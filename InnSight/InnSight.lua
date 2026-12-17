@@ -808,6 +808,62 @@ function InnSight_OnCompartmentClick()
     Toggle()
 end
 
+local function Metadata(field)
+    local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    return get and get(ADDON, field)
+end
+
+local function OpenFromOptions()
+    if SettingsPanel and SettingsPanel:IsShown() then
+        if not pcall(HideUIPanel, SettingsPanel) then pcall(SettingsPanel.Hide, SettingsPanel) end
+    end
+    if InterfaceOptionsFrame and InterfaceOptionsFrame:IsShown() then pcall(HideUIPanel, InterfaceOptionsFrame) end
+    if GameMenuFrame and GameMenuFrame:IsShown() then pcall(HideUIPanel, GameMenuFrame) end
+    if not frame then BuildFrame() end
+    frame:Show()
+    InnSight_Refresh()
+end
+
+local function CreateOptionsPanel()
+    local p = CreateFrame("Frame")
+    p.name = "InnSight"
+
+    local icon = p:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(32, 32)
+    icon:SetPoint("TOPLEFT", 16, -16)
+    icon:SetTexture("Interface\\AddOns\\InnSight\\InnSight")
+
+    local title = p:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 1)
+    title:SetText("InnSight")
+
+    local ver = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    ver:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -3)
+    ver:SetText("v" .. (Metadata("Version") or "?"))
+
+    local line = p:CreateTexture(nil, "ARTWORK")
+    line:SetColorTexture(1, 1, 1, 0.15)
+    line:SetHeight(1)
+    line:SetPoint("TOPLEFT", icon, "BOTTOMLEFT", 0, -10)
+    line:SetPoint("RIGHT", p, "RIGHT", -16, 0)
+
+    local notes = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    notes:SetPoint("TOPLEFT", line, "BOTTOMLEFT", 0, -12)
+    notes:SetPoint("RIGHT", p, "RIGHT", -16, 0)
+    notes:SetJustifyH("LEFT")
+    notes:SetText(Metadata("Notes") or "")
+
+    local btn = RedButton(p, "Open Settings", 220, 26, OpenFromOptions)
+    btn:SetPoint("TOPLEFT", notes, "BOTTOMLEFT", 0, -16)
+
+    if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
+        local category = Settings.RegisterCanvasLayoutCategory(p, p.name)
+        Settings.RegisterAddOnCategory(category)
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(p)
+    end
+end
+
 local function CreateMinimapButton()
     if not Minimap then return end
     local b = CreateFrame("Button", "InnSightMinimapButton", Minimap)
@@ -973,6 +1029,7 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         me = db.chars[key]
         Snapshot()
         CreateMinimapButton()
+        pcall(CreateOptionsPanel)
         UpdateMiniVisibility()
         C_Timer.NewTicker(60, Snapshot)
         Print("loaded. Type |cffffff00/is|r or click the minimap button.")
