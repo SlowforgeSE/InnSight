@@ -10,6 +10,7 @@ local LEGACY_TREES      = { 1187, 1188, 1189 }
 local DEFAULT_OUTSIDE   = 0.25
 
 local db, me
+local Toggle
 
 local function Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cffffd100InnSight|r: " .. tostring(msg))
@@ -70,6 +71,11 @@ local function FormatDuration(sec)
     if d > 0 then return string.format("%dd %dh %dm", d, h, m) end
     if h > 0 then return string.format("%dh %dm", h, m) end
     return string.format("%dm", m)
+end
+
+local function FormatAgo(sec)
+    if not sec or sec < 60 then return "just now" end
+    return FormatDuration(sec) .. " ago"
 end
 
 local function ClassColor(class)
@@ -195,6 +201,7 @@ local HEADER_Y   = -(TITLE_H + 18)
 local ROWS_Y     = HEADER_Y - 16
 local CHECK_W    = 24
 local SETTINGS_H = 266
+local SCROLLBAR_W = 10
 local ACCENT     = { 0.85, 0.85, 0.85 }
 local GOOD, WARN, BAD, DIM = "|cff5ee08a", "|cfff2c94c", "|cffff6b6b", "|cff7a7f87"
 
@@ -253,10 +260,90 @@ local function SortedChars()
     return list
 end
 
+local function RemoveChar(key)
+    local c = db.chars[key]
+    if not c then return end
+    if key == CharKey() then
+        Print("You can't remove the character you are logged in on.")
+        return
+    end
+    local name = DisplayName(key, c)
+    db.chars[key] = nil
+    Print("Removed " .. name .. ".")
+    InnSight_Refresh()
+end
+
+local function ConfirmRemove(key)
+    local c = db.chars[key]
+    if not c then return end
+    if key == CharKey() or not (StaticPopupDialogs and StaticPopup_Show) then
+        RemoveChar(key)
+        return
+    end
+    StaticPopupDialogs.INNSIGHT_REMOVE = StaticPopupDialogs.INNSIGHT_REMOVE or {
+        text = "Remove %s from InnSight?\n\nIt will be added back the next time you log in on it.",
+        button1 = YES or "Yes",
+        button2 = NO or "No",
+        OnAccept = function(_, data) RemoveChar(data) end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopup_Show("INNSIGHT_REMOVE", DisplayName(key, c), nil, key)
+end
+
+local function CharTooltip(owner, item, anchor)
+    local c, isCur = item.c, item.key == CharKey()
+    GameTooltip:SetOwner(owner, anchor or "ANCHOR_RIGHT")
+    GameTooltip:AddLine(DisplayName(item.key, c) .. (isCur and (" " .. GOOD .. "(online)|r") or ""))
+    GameTooltip:AddDoubleLine("Level", tostring(c.level or "?"), 0.8, 0.8, 0.8, 1, 1, 1)
+    if item.est then
+        GameTooltip:AddDoubleLine("Rested", string.format("%d%% (%.1f bubbles)",
+            math.min(100, math.floor(item.est / item.cap * 100 + 0.5)), item.est / c.xpMax * 20),
+            0.8, 0.8, 0.8, 1, 1, 1)
+        if item.full then
+            GameTooltip:AddDoubleLine("Full in", "full", 0.8, 0.8, 0.8, 0.37, 0.88, 0.54)
+        else
+            GameTooltip:AddDoubleLine("Full in", FormatDuration(item.toFull), 0.8, 0.8, 0.8, 1, 1, 1)
+        end
+    else
+        GameTooltip:AddDoubleLine("Rested", "max level", 0.8, 0.8, 0.8, 0.5, 0.5, 0.5)
+    end
+    local where = c.resting and "inn/city" or "outside"
+    if c.resting then
+        GameTooltip:AddDoubleLine(isCur and "Location" or "Logged out", where, 0.8, 0.8, 0.8, 0.37, 0.88, 0.54)
+    else
+        GameTooltip:AddDoubleLine(isCur and "Location" or "Logged out", where, 0.8, 0.8, 0.8, 1, 0.42, 0.42)
+    end
+    if not isCur and c.time then
+        GameTooltip:AddDoubleLine("Last seen", FormatAgo(time() - c.time), 0.8, 0.8, 0.8, 1, 1, 1)
+    end
+    if c.wrRank then
+        GameTooltip:AddDoubleLine("Well Rested", c.wrRank .. "/" .. (c.wrMax or 5), 0.8, 0.8, 0.8, 1, 1, 1)
+    end
+end
+
 local MINI_ROW_H, MINI_TITLE_H, MINI_PAD = 16, 22, 4
 
-local function ApplyMiniLock()
-    if mini then mini:EnableMouse(not db.miniLocked) end
+local function MiniHover(self)
+    local top = self:GetTop()
+    if not top then return end
+    local _, cy = GetCursorPosition()
+    local y = top - cy / self:GetEffectiveScale()
+    local idx = y < MINI_TITLE_H and 0 or (math.floor((y - MINI_TITLE_H) / MINI_ROW_H) + 1)
+    local row = miniRows[idx]
+    local item = row and row.name:IsShown() and row.item
+    local hoverKey = item and idx or 0
+    if hoverKey == self.hoverIdx then return end
+    self.hoverIdx = hoverKey
+    if item then
+        CharTooltip(self, item, "ANCHOR_LEFT")
+        GameTooltip:AddLine(" ")
+    else
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("InnSight")
+    end
+    GameTooltip:AddLine("Click: details & settings", 0.6, 0.6, 0.6)
+    if not db.miniLocked then GameTooltip:AddLine("Drag: move window", 0.6, 0.6, 0.6) end
+    GameTooltip:Show()
 end
 
 local function ApplyMiniScale()
@@ -275,12 +362,38 @@ local function BuildMini()
     f:SetMovable(true)
     f:SetClampedToScreen(true)
     f:SetClipsChildren(true)
+    f:EnableMouse(true)
     f:RegisterForDrag("LeftButton")
-    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStart", function(self)
+        if db.miniLocked then return end
+        self.moving = true
+        self:StartMoving()
+    end)
     f:SetScript("OnDragStop", function(self)
+        if not self.moving then return end
+        self.moving = nil
         self:StopMovingOrSizing()
         local point, _, relPoint, x, y = self:GetPoint()
         db.miniPos = { point, relPoint, x, y }
+    end)
+    f:SetScript("OnMouseDown", function(self)
+        self.downX, self.downY = GetCursorPosition()
+    end)
+    f:SetScript("OnMouseUp", function(self, button)
+        local x, y = GetCursorPosition()
+        local moved = self.downX and (math.abs(x - self.downX) + math.abs(y - self.downY)) > 6
+        self.downX, self.downY = nil, nil
+        if moved or self.moving or button ~= "LeftButton" then return end
+        Toggle()
+    end)
+    f:SetScript("OnEnter", function(self)
+        self.hoverIdx = nil
+        self:SetScript("OnUpdate", MiniHover)
+    end)
+    f:SetScript("OnLeave", function(self)
+        self:SetScript("OnUpdate", nil)
+        self.hoverIdx = nil
+        GameTooltip:Hide()
     end)
     f:SetFrameStrata("MEDIUM")
 
@@ -301,6 +414,8 @@ local function BuildMini()
     end)
     f:SetScript("OnHide", function(self)
         if self.ticker then self.ticker:Cancel(); self.ticker = nil end
+        self:SetScript("OnUpdate", nil)
+        if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
         if not self.hidingByUs and db.miniShown and not self:IsShown() then
             Print("overlay was closed by something else:\n" .. (debugstack and debugstack(2, 4, 0) or "?"))
         end
@@ -308,7 +423,6 @@ local function BuildMini()
 
     mini = f
     ApplyAlpha(f)
-    ApplyMiniLock()
     ApplyMiniScale()
     return f
 end
@@ -342,6 +456,7 @@ local function RefreshMini()
                 local pct = math.min(100, math.floor(item.est / item.cap * 100 + 0.5))
                 r.full:SetText(item.full and (GOOD .. pct .. "%|r") or (pct .. "%"))
             end
+            r.item = item
             r.name:Show(); r.full:Show()
             nameW = math.max(nameW, r.name:GetStringWidth())
             fullW = math.max(fullW, r.full:GetStringWidth())
@@ -353,10 +468,12 @@ local function RefreshMini()
         r.name:SetWidth(0)
         r.name:SetText(DIM .. (db.fullOnly and "No fully rested characters" or "No characters yet") .. "|r")
         r.full:SetText("")
+        r.item = nil
         r.name:Show(); r.full:Show()
         nameW, fullW = r.name:GetStringWidth(), 0
     end
-    for i = n + 1, #miniRows do miniRows[i].name:Hide(); miniRows[i].full:Hide() end
+    for i = n + 1, #miniRows do miniRows[i].name:Hide(); miniRows[i].full:Hide(); miniRows[i].item = nil end
+    mini.hoverIdx = nil
 
     local autoW = math.ceil(math.max(mini.title:GetStringWidth(), nameW + 12 + fullW) + MINI_PAD * 2)
     local autoH = MINI_TITLE_H + n * MINI_ROW_H + MINI_PAD
@@ -528,7 +645,7 @@ local function BuildSettings(parent)
         function(v) db.miniShown = v; UpdateMiniVisibility() end)
     CheckBox(s, "Lock window position", X + COLW, -24,
         function() return db.miniLocked end,
-        function(v) db.miniLocked = v; ApplyMiniLock() end)
+        function(v) db.miniLocked = v end)
     CheckBox(s, "Show full rested only", X + COLW * 2, -24,
         function() return db.fullOnly end,
         function(v) db.fullOnly = v end)
@@ -597,19 +714,32 @@ local function BuildSettings(parent)
 end
 
 local function BuildFrame()
-    local width = ROW_X * 2 + CHECK_W
+    local width = ROW_X * 2 + CHECK_W + SCROLLBAR_W
     for _, col in ipairs(COLS) do width = width + col[2] end
 
     local okF, f = pcall(CreateFrame, "Frame", "InnSightFrame", UIParent, "BackdropTemplate")
     if not okF or not f then f = InnSightFrame or CreateFrame("Frame", "InnSightFrame", UIParent) end
     f:SetSize(width, 300)
-    f:SetPoint("CENTER")
+    local p = db.framePos
+    if p then
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p[1], p[2])
+    else
+        f:SetPoint("CENTER")
+    end
     f:SetMovable(true)
     f:SetClampedToScreen(true)
     f:EnableMouse(true)
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", f.StartMoving)
-    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local left, top = self:GetLeft(), self:GetTop()
+        if not left or not top then return end
+        db.framePos = { left, top }
+        -- Anchor by the top-left corner so the window grows downward as rows are added.
+        self:ClearAllPoints()
+        self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+    end)
     f:SetFrameStrata("DIALOG")
     tinsert(UISpecialFrames, "InnSightFrame")
 
@@ -665,6 +795,48 @@ local function BuildFrame()
         cx = cx + col[2]
     end
 
+    local listW = width - ROW_X * 2 - SCROLLBAR_W
+    local sf = CreateFrame("ScrollFrame", nil, f)
+    sf:SetPoint("TOPLEFT", f, "TOPLEFT", ROW_X, ROWS_Y)
+    sf:SetSize(listW, ROW_H)
+    sf:SetFrameLevel(inset:GetFrameLevel() + 1)
+    local content = CreateFrame("Frame", nil, sf)
+    content:SetSize(listW, ROW_H)
+    sf:SetScrollChild(content)
+
+    local bar = CreateFrame("Slider", nil, f)
+    bar:SetPoint("TOPLEFT", sf, "TOPRIGHT", 3, 0)
+    bar:SetPoint("BOTTOMLEFT", sf, "BOTTOMRIGHT", 3, 0)
+    bar:SetWidth(5)
+    bar:SetFrameLevel(sf:GetFrameLevel() + 2)
+    bar:SetOrientation("VERTICAL")
+    bar:SetMinMaxValues(0, 0)
+    bar:SetValueStep(1)
+    bar:EnableMouse(true)
+    local barTrack = bar:CreateTexture(nil, "BACKGROUND")
+    barTrack:SetAllPoints()
+    barTrack:SetColorTexture(1, 1, 1, 0.08)
+    local thumb = bar:CreateTexture(nil, "OVERLAY")
+    thumb:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.6)
+    thumb:SetSize(5, 30)
+    bar:SetThumbTexture(thumb)
+    bar.thumb = thumb
+    bar:SetValue(0)
+    bar:SetScript("OnValueChanged", function(_, v) sf:SetVerticalScroll(v) end)
+    bar:Hide()
+
+    f.scrollRange = 0
+    function f.ScrollBy(delta)
+        local v = bar:GetValue() - delta * ROW_H * 2
+        bar:SetValue(math.max(0, math.min(f.scrollRange, v)))
+    end
+    sf:EnableMouseWheel(true)
+    sf:SetScript("OnMouseWheel", function(_, delta) f.ScrollBy(delta) end)
+    bar:EnableMouseWheel(true)
+    bar:SetScript("OnMouseWheel", function(_, delta) f.ScrollBy(delta) end)
+
+    f.scroll, f.content, f.bar = sf, content, bar
+
     f.settings = BuildSettings(f)
 
     f:SetScript("OnShow", function(self)
@@ -683,12 +855,16 @@ end
 
 local function GetRow(i)
     if rows[i] then return rows[i] end
-    local row = CreateFrame("Frame", nil, frame)
-    row:SetPoint("TOPLEFT", frame, "TOPLEFT", ROW_X, ROWS_Y - (i - 1) * ROW_H)
-    row:SetPoint("RIGHT", frame, "RIGHT", -ROW_X, 0)
+    local content = frame.content
+    local row = CreateFrame("Frame", nil, content)
+    row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * ROW_H)
+    row:SetPoint("RIGHT", content, "RIGHT", 0, 0)
     row:SetHeight(ROW_H)
-    row:SetFrameLevel(frame.inset:GetFrameLevel() + 1)
     row:EnableMouse(true)
+    row:EnableMouseWheel(true)
+    row:SetScript("OnMouseWheel", function(_, delta) frame.ScrollBy(delta) end)
+
+    local r, x = { row = row }, CHECK_W
 
     local stripe = row:CreateTexture(nil, "BACKGROUND")
     stripe:SetAllPoints()
@@ -697,10 +873,27 @@ local function GetRow(i)
     hover:SetAllPoints()
     hover:SetColorTexture(1, 1, 1, 0.06)
     hover:Hide()
-    row:SetScript("OnEnter", function() hover:Show() end)
-    row:SetScript("OnLeave", function() hover:Hide() end)
+    row:SetScript("OnEnter", function(self)
+        hover:Show()
+        local c = r.key and db.chars[r.key]
+        if not c then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(DisplayName(r.key, c))
+        if r.key == CharKey() then
+            GameTooltip:AddLine("Currently logged in", 0.6, 0.6, 0.6)
+        else
+            if c.time then
+                GameTooltip:AddDoubleLine("Last seen", FormatAgo(time() - c.time), 0.8, 0.8, 0.8, 1, 1, 1)
+            end
+            GameTooltip:AddLine("Right-click: remove from list", 0.6, 0.6, 0.6)
+        end
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() hover:Hide(); GameTooltip:Hide() end)
+    row:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" and r.key then ConfirmRemove(r.key) end
+    end)
 
-    local r, x = { row = row }, CHECK_W
     for c, col in ipairs(COLS) do
         local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         fs:SetPoint("LEFT", row, "LEFT", x, (c == 3) and 2 or 0)
@@ -718,6 +911,8 @@ local function GetRow(i)
         GameTooltip:Show()
     end)
     cb:SetScript("OnLeave", function() hover:Hide(); GameTooltip:Hide() end)
+    cb:EnableMouseWheel(true)
+    cb:SetScript("OnMouseWheel", function(_, delta) frame.ScrollBy(delta) end)
     cb:SetScript("OnClick", function()
         local c = r.key and db.chars[r.key]
         if c then c.hidden = not c.hidden or nil end
@@ -738,6 +933,13 @@ local function GetRow(i)
 
     rows[i] = r
     return r
+end
+
+local function MaxListHeight()
+    local screenH = (UIParent and UIParent:GetHeight()) or 768
+    local chrome = -ROWS_Y + 8 + 16 + SETTINGS_H
+    local fit = math.floor((screenH * 0.9 - chrome) / ROW_H)
+    return math.max(5, fit) * ROW_H
 end
 
 function InnSight_Refresh()
@@ -787,6 +989,7 @@ function InnSight_Refresh()
             r[7]:SetText(DIM .. "none|r")
         end
         r.key = item.key
+        r.item = item
         r.check:SetOn(not c.hidden)
         r.row:SetAlpha(c.hidden and 0.45 or 1)
         r.row:Show()
@@ -795,13 +998,42 @@ function InnSight_Refresh()
         rows[i].row:Hide()
     end
     local listH = math.max(1, #list) * ROW_H
-    frame.inset:SetHeight((HEADER_Y + 8 - ROWS_Y) + listH + 8)
-    frame:SetHeight(-ROWS_Y + listH + 8 + 16 + SETTINGS_H)
+    local viewH = math.min(listH, MaxListHeight())
+    frame.content:SetHeight(listH)
+    frame.scroll:SetHeight(viewH)
+    if frame.scroll.UpdateScrollChildRect then frame.scroll:UpdateScrollChildRect() end
+    local range = listH - viewH
+    local bar = frame.bar
+    frame.scrollRange = math.max(0, range)
+    bar:SetMinMaxValues(0, frame.scrollRange)
+    if range > 0 then
+        bar.thumb:SetHeight(math.max(16, viewH * viewH / listH))
+        bar:SetValue(math.min(bar:GetValue(), range))
+        bar:Show()
+    else
+        bar:SetValue(0)
+        bar:Hide()
+    end
+    frame.inset:SetHeight((HEADER_Y + 8 - ROWS_Y) + viewH + 8)
+    frame:SetHeight(-ROWS_Y + viewH + 8 + 16 + SETTINGS_H)
 end
 
-local function Toggle()
+function Toggle()
     if not frame then BuildFrame() end
     if frame:IsShown() then frame:Hide() else frame:Show(); InnSight_Refresh() end
+end
+
+local function ResetPositions()
+    db.framePos, db.miniPos = nil, nil
+    if frame then
+        frame:ClearAllPoints()
+        frame:SetPoint("CENTER")
+    end
+    if mini then
+        mini:ClearAllPoints()
+        mini:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -220, -40)
+    end
+    Print("Window positions reset.")
 end
 
 function InnSight_OnCompartmentClick()
@@ -974,8 +1206,9 @@ end
 
 SLASH_INNSIGHT1, SLASH_INNSIGHT2 = "/is", "/innsight"
 SlashCmdList.INNSIGHT = function(msg)
-    local cmd = (msg or ""):match("^(%S*)")
-    cmd = cmd:lower()
+    local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    cmd = (cmd or ""):lower()
+    rest = rest or ""
     if cmd == "" or cmd == "show" then
         Toggle()
     elseif cmd == "list" then
@@ -1000,8 +1233,31 @@ SlashCmdList.INNSIGHT = function(msg)
         if b then b:SetShown(not db.hideMinimap) end
         SyncControls()
         Print("Minimap button " .. (db.hideMinimap and "hidden" or "shown"))
+    elseif cmd == "reset" then
+        ResetPositions()
+    elseif cmd == "remove" then
+        local want = rest:lower()
+        if want == "" then
+            Print("Usage: /is remove <name> [realm]")
+            return
+        end
+        local hits = {}
+        for key, c in pairs(db.chars) do
+            if (c.name and c.name:lower() == want) or PlainName(key, c):lower() == want or key:lower() == want then
+                hits[#hits + 1] = key
+            end
+        end
+        if #hits == 0 then
+            Print("No character named '" .. rest .. "'.")
+        elseif #hits > 1 then
+            local names = {}
+            for i, key in ipairs(hits) do names[i] = DisplayName(key, db.chars[key]) end
+            Print("Several characters match, add the realm: " .. table.concat(names, ", "))
+        else
+            ConfirmRemove(hits[1])
+        end
     else
-        Print("/is - details & settings | /is list | /is summary | /is scan | /is minimap")
+        Print("/is - details & settings | /is list | /is summary | /is scan | /is minimap | /is remove <name> | /is reset")
     end
 end
 
