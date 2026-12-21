@@ -427,9 +427,6 @@ local function BuildMini()
         if self.ticker then self.ticker:Cancel(); self.ticker = nil end
         self:SetScript("OnUpdate", nil)
         if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
-        if not self.hidingByUs and db.miniShown and not self:IsShown() then
-            Print("overlay was closed by something else:\n" .. (debugstack and debugstack(2, 4, 0) or "?"))
-        end
     end)
 
     mini = f
@@ -519,7 +516,7 @@ local function UpdateMiniVisibility()
         mini:Show()
         RefreshMini()
     elseif mini then
-        mini.hidingByUs = true; mini:Hide(); mini.hidingByUs = nil
+        mini:Hide()
     end
 end
 
@@ -1342,6 +1339,24 @@ local function LogoutWarning()
     end
 end
 
+local HELP = {
+    { "/is", "open details & settings" },
+    { "/is list", "list all characters in chat" },
+    { "/is summary", "show the rested summary" },
+    { "/is scan", "rescan Well Rested and Legacy points" },
+    { "/is minimap", "show/hide the minimap button" },
+    { "/is remove <name> [realm]", "remove a character" },
+    { "/is reset", "reset window positions" },
+    { "/is help", "show this list" },
+}
+
+local function PrintHelp()
+    Print("commands (/innsight works too):")
+    for _, h in ipairs(HELP) do
+        DEFAULT_CHAT_FRAME:AddMessage("  |cffffff00" .. h[1] .. "|r - " .. h[2])
+    end
+end
+
 SLASH_INNSIGHT1, SLASH_INNSIGHT2 = "/is", "/innsight"
 SlashCmdList.INNSIGHT = function(msg)
     local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
@@ -1349,6 +1364,8 @@ SlashCmdList.INNSIGHT = function(msg)
     rest = rest or ""
     if cmd == "" or cmd == "show" then
         Toggle()
+    elseif cmd == "help" or cmd == "?" then
+        PrintHelp()
     elseif cmd == "list" then
         for _, item in ipairs(SortedChars()) do
             local c = item.c
@@ -1393,7 +1410,8 @@ SlashCmdList.INNSIGHT = function(msg)
             ConfirmRemove(hits[1])
         end
     else
-        Print("/is - details & settings | /is list | /is summary | /is scan | /is minimap | /is remove <name> | /is reset")
+        Print("Unknown command '" .. cmd .. "'.")
+        PrintHelp()
     end
 end
 
