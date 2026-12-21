@@ -2,7 +2,7 @@
 ## Title: InnSight
 ## Notes: Tracks rested XP, inn logout status and the Well Rested Legacy perk across your characters.
 ## Author: ungkevin97
-## Version: 1.0.7
+## Version: 1.0.8
 ## IconTexture: Interface\AddOns\InnSight\InnSight
 ## SavedVariables: InnSightDB
 ## OptionalDeps: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0
