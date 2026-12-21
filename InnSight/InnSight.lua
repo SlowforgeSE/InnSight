@@ -10,7 +10,8 @@ local LEGACY_TREES      = { 1187, 1188, 1189 }
 local DEFAULT_OUTSIDE   = 0.25
 
 local db, me
-local Toggle
+local Toggle, UpdateBroker
+local BROKER_NAME = "InnSight"
 
 local function Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cffffd100InnSight|r: " .. tostring(msg))
@@ -200,7 +201,7 @@ local TITLE_H    = 28
 local HEADER_Y   = -(TITLE_H + 18)
 local ROWS_Y     = HEADER_Y - 16
 local CHECK_W    = 24
-local SETTINGS_H = 266
+local SETTINGS_H = 318
 local SCROLLBAR_W = 10
 local ACCENT     = { 0.85, 0.85, 0.85 }
 local GOOD, WARN, BAD, DIM = "|cff5ee08a", "|cfff2c94c", "|cffff6b6b", "|cff7a7f87"
@@ -350,6 +351,17 @@ local function ApplyMiniScale()
     if mini then mini:SetScale(db.textScale or 1) end
 end
 
+local function ApplyClickThrough()
+    if not mini then return end
+    local through = db.miniClickThrough and true or false
+    mini:EnableMouse(not through)
+    if through then
+        mini:SetScript("OnUpdate", nil)
+        mini.hoverIdx = nil
+        if GameTooltip:GetOwner() == mini then GameTooltip:Hide() end
+    end
+end
+
 local function BuildMini()
     local f = CreateFrame("Frame", "InnSightMini", UIParent)
     f:SetSize(160, 60)
@@ -362,7 +374,6 @@ local function BuildMini()
     f:SetMovable(true)
     f:SetClampedToScreen(true)
     f:SetClipsChildren(true)
-    f:EnableMouse(true)
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function(self)
         if db.miniLocked then return end
@@ -424,6 +435,7 @@ local function BuildMini()
     mini = f
     ApplyAlpha(f)
     ApplyMiniScale()
+    ApplyClickThrough()
     return f
 end
 
@@ -490,8 +502,18 @@ local function InRaid()
     return (inInstance and instanceType == "raid") or (IsInRaid and IsInRaid()) or false
 end
 
+local inCombat, inPetBattle = false, false
+
+local function ShouldHideMini()
+    if db.hideInRaid and InRaid() then return true end
+    if db.hideInInstance and IsInInstance() then return true end
+    if db.hideInCombat and inCombat then return true end
+    if db.hideInPetBattle and inPetBattle then return true end
+    return false
+end
+
 local function UpdateMiniVisibility()
-    local want = db.miniShown and not (db.hideInRaid and InRaid())
+    local want = db.miniShown and not ShouldHideMini()
     if want then
         if not mini then BuildMini() end
         mini:Show()
@@ -505,6 +527,19 @@ local function ToggleMini()
     db.miniShown = not db.miniShown
     UpdateMiniVisibility()
     SyncControls()
+end
+
+-- LibDBIcon-1.0 when another addon provides it; nil means the built-in button is used.
+local minimapIcon
+
+local function SetMinimapShown(v)
+    db.hideMinimap = not v
+    if minimapIcon then
+        if db.minimap then db.minimap.hide = db.hideMinimap end
+        if v then minimapIcon:Show(BROKER_NAME) else minimapIcon:Hide(BROKER_NAME) end
+    elseif InnSightMinimapButton then
+        InnSightMinimapButton:SetShown(v)
+    end
 end
 
 local function SectionHeader(parent, text, x, y)
@@ -651,39 +686,48 @@ local function BuildSettings(parent)
         function(v) db.fullOnly = v end)
     CheckBox(s, "Show minimap button", X, -50,
         function() return not db.hideMinimap end,
-        function(v)
-            db.hideMinimap = not v
-            if InnSightMinimapButton then InnSightMinimapButton:SetShown(v) end
-        end)
-    CheckBox(s, "Hide in raids", X + COLW, -50,
-        function() return db.hideInRaid end,
-        function(v) db.hideInRaid = v; UpdateMiniVisibility() end)
+        function(v) SetMinimapShown(v) end)
+    CheckBox(s, "Click-through window", X + COLW, -50,
+        function() return db.miniClickThrough end,
+        function(v) db.miniClickThrough = v; ApplyClickThrough() end)
     CheckBox(s, "Hide max level characters", X + COLW * 2, -50,
         function() return db.hideMaxLevel end,
         function(v) db.hideMaxLevel = v end)
+    CheckBox(s, "Hide in raids", X, -76,
+        function() return db.hideInRaid end,
+        function(v) db.hideInRaid = v; UpdateMiniVisibility() end)
+    CheckBox(s, "Hide in any instance", X + COLW, -76,
+        function() return db.hideInInstance end,
+        function(v) db.hideInInstance = v; UpdateMiniVisibility() end)
+    CheckBox(s, "Hide in combat", X + COLW * 2, -76,
+        function() return db.hideInCombat end,
+        function(v) db.hideInCombat = v; UpdateMiniVisibility() end)
+    CheckBox(s, "Hide in pet battles", X, -102,
+        function() return db.hideInPetBattle end,
+        function(v) db.hideInPetBattle = v; UpdateMiniVisibility() end)
 
-    SectionHeader(s, "Sort by", X, -86)
+    SectionHeader(s, "Sort by", X, -138)
     local sorts = { { "time", "Remaining time" }, { "name", "Character" }, { "rested", "Rested amount" } }
     for i, opt in ipairs(sorts) do
-        CheckBox(s, opt[2], X + 3 + COLW * (i - 1), -106,
+        CheckBox(s, opt[2], X + 3 + COLW * (i - 1), -158,
             function() return (db.sortBy or "time") == opt[1] end,
             function() db.sortBy = opt[1] end,
             true)
     end
 
-    SectionHeader(s, "Alerts", X, -138)
-    CheckBox(s, "Login summary", X, -160,
+    SectionHeader(s, "Alerts", X, -190)
+    CheckBox(s, "Login summary", X, -212,
         function() return db.loginSummary end,
         function(v) db.loginSummary = v end)
-    CheckBox(s, "Logout warning outside inn/city", X + COLW, -160,
+    CheckBox(s, "Logout warning outside inn/city", X + COLW, -212,
         function() return db.logoutWarning end,
         function(v) db.logoutWarning = v end)
-    Slider(s, "Also list alts full within", X + COLW * 2, -156, 165, 0, 48, 1,
+    Slider(s, "Also list alts full within", X + COLW * 2, -208, 165, 0, 48, 1,
         function() return db.soonHours or 0 end,
         function(v) db.soonHours = v end,
         function(v) return v <= 0 and "Off" or (v .. "h") end)
 
-    local WY = -200
+    local WY = -252
     SectionHeader(s, "Window", X, WY)
     local SW, SGAP = 165, 180
     Slider(s, "Background opacity", X, WY - 20, SW, 0, 1, 0.05,
@@ -946,6 +990,7 @@ function InnSight_Refresh()
     if not db then return end
     if me then Snapshot() end
     RefreshMini()
+    UpdateBroker()
     if not frame or not frame:IsShown() then return end
     local curKey = CharKey()
     local list = {}
@@ -1096,6 +1141,104 @@ local function CreateOptionsPanel()
     end
 end
 
+-- Which quadrants of each minimap shape are round, in the order
+-- bottom-right, bottom-left, top-right, top-left. On square parts the button
+-- follows the edge instead of floating inside or outside the map.
+local MINIMAP_SHAPES = {
+    ROUND = { true, true, true, true },
+    SQUARE = { false, false, false, false },
+    ["CORNER-TOPLEFT"] = { false, false, false, true },
+    ["CORNER-TOPRIGHT"] = { false, false, true, false },
+    ["CORNER-BOTTOMLEFT"] = { false, true, false, false },
+    ["CORNER-BOTTOMRIGHT"] = { true, false, false, false },
+    ["SIDE-LEFT"] = { false, true, false, true },
+    ["SIDE-RIGHT"] = { true, false, true, false },
+    ["SIDE-TOP"] = { false, false, true, true },
+    ["SIDE-BOTTOM"] = { true, true, false, false },
+    ["TRICORNER-TOPLEFT"] = { false, true, true, true },
+    ["TRICORNER-TOPRIGHT"] = { true, false, true, true },
+    ["TRICORNER-BOTTOMLEFT"] = { true, true, false, true },
+    ["TRICORNER-BOTTOMRIGHT"] = { true, true, true, false },
+}
+
+local function MinimapOffset(angle)
+    local a = math.rad(angle)
+    local x, y = math.cos(a), math.sin(a)
+    local q = 1
+    if x < 0 then q = q + 1 end
+    if y > 0 then q = q + 2 end
+    local shape = SafeCall(GetMinimapShape) or "ROUND"
+    local round = (MINIMAP_SHAPES[shape] or MINIMAP_SHAPES.ROUND)[q]
+    local w = Minimap:GetWidth() / 2 + 5
+    local h = Minimap:GetHeight() / 2 + 5
+    if round then return x * w, y * h end
+    local dw, dh = math.sqrt(2 * w * w) - 10, math.sqrt(2 * h * h) - 10
+    return math.max(-w, math.min(x * dw, w)), math.max(-h, math.min(y * dh, h))
+end
+
+local function AddButtonHints(tt, canDrag)
+    tt:AddLine("InnSight")
+    tt:AddLine("Left-click: details & settings", 1, 1, 1)
+    tt:AddLine("Right-click: show/hide window", 1, 1, 1)
+    if canDrag then tt:AddLine("Drag: move button", 0.6, 0.6, 0.6) end
+end
+
+local broker
+
+local function BrokerText()
+    local curKey, full, nextItem = CharKey(), 0, nil
+    for _, item in ipairs(SortedChars()) do
+        if item.key ~= curKey and item.est and not item.c.hidden then
+            if item.full then
+                full = full + 1
+            elseif not nextItem or item.remain < nextItem.remain then
+                nextItem = item
+            end
+        end
+    end
+    if full > 0 then return GOOD .. full .. " fully rested|r" end
+    if nextItem then return "next in " .. FormatDuration(nextItem.remain) end
+    return DIM .. "no alts|r"
+end
+
+function UpdateBroker()
+    if broker and db then broker.text = BrokerText() end
+end
+
+-- Publishes a LibDataBroker feed (Titan Panel, ElvUI, Bazooka, ...) and, when
+-- LibDBIcon is loaded, lets it own the minimap button so button collectors and
+-- square minimaps work. Neither library is bundled: they are used only when
+-- another addon has loaded them. Returns true when LibDBIcon took the button.
+local function SetupBroker()
+    local stub = _G.LibStub
+    local ldb = stub and stub("LibDataBroker-1.1", true)
+    if not ldb then return false end
+    broker = ldb:GetDataObjectByName(BROKER_NAME) or ldb:NewDataObject(BROKER_NAME, {
+        type = "data source",
+        label = "InnSight",
+        text = "InnSight",
+        icon = "Interface\\AddOns\\InnSight\\InnSight",
+        OnClick = function(_, button)
+            if button == "RightButton" then ToggleMini() else Toggle() end
+        end,
+        OnTooltipShow = function(tt)
+            if tt and tt.AddLine then AddButtonHints(tt, false) end
+        end,
+    })
+    if not broker then return false end
+    UpdateBroker()
+    C_Timer.NewTicker(30, UpdateBroker)
+
+    local dbi = stub("LibDBIcon-1.0", true)
+    if not dbi then return false end
+    db.minimap = db.minimap or {}
+    if db.minimap.minimapPos == nil then db.minimap.minimapPos = db.minimapAngle or 220 end
+    db.minimap.hide = db.hideMinimap and true or false
+    dbi:Register(BROKER_NAME, broker, db.minimap)
+    minimapIcon = dbi
+    return true
+end
+
 local function CreateMinimapButton()
     if not Minimap then return end
     local b = CreateFrame("Button", "InnSightMinimapButton", Minimap)
@@ -1122,10 +1265,8 @@ local function CreateMinimapButton()
     icon:SetTexture("Interface\\AddOns\\InnSight\\InnSight")
 
     local function UpdatePos()
-        local a = math.rad(db.minimapAngle or 220)
-        local radius = (Minimap:GetWidth() / 2) + 5
         b:ClearAllPoints()
-        b:SetPoint("CENTER", Minimap, "CENTER", math.cos(a) * radius, math.sin(a) * radius)
+        b:SetPoint("CENTER", Minimap, "CENTER", MinimapOffset(db.minimapAngle or 220))
     end
 
     b:SetScript("OnDragStart", function(self)
@@ -1143,10 +1284,7 @@ local function CreateMinimapButton()
     end)
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("InnSight")
-        GameTooltip:AddLine("Left-click: details & settings", 1, 1, 1)
-        GameTooltip:AddLine("Right-click: show/hide window", 1, 1, 1)
-        GameTooltip:AddLine("Drag: move button", 0.6, 0.6, 0.6)
+        AddButtonHints(GameTooltip, true)
         GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1228,9 +1366,7 @@ SlashCmdList.INNSIGHT = function(msg)
     elseif cmd == "summary" then
         LoginSummary(true)
     elseif cmd == "minimap" then
-        db.hideMinimap = not db.hideMinimap
-        local b = InnSightMinimapButton
-        if b then b:SetShown(not db.hideMinimap) end
+        SetMinimapShown(db.hideMinimap)
         SyncControls()
         Print("Minimap button " .. (db.hideMinimap and "hidden" or "shown"))
     elseif cmd == "reset" then
@@ -1284,7 +1420,13 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         db.chars[key] = db.chars[key] or {}
         me = db.chars[key]
         Snapshot()
-        CreateMinimapButton()
+        inCombat = UnitAffectingCombat and UnitAffectingCombat("player") and true or false
+        inPetBattle = C_PetBattles and SafeCall(C_PetBattles.IsInBattle) and true or false
+        local ok, iconTookOver = pcall(SetupBroker)
+        if not (ok and iconTookOver) then
+            minimapIcon = nil
+            CreateMinimapButton()
+        end
         pcall(CreateOptionsPanel)
         UpdateMiniVisibility()
         C_Timer.NewTicker(60, Snapshot)
@@ -1303,6 +1445,12 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         InnSight_Refresh()
     elseif event == "GROUP_ROSTER_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
         UpdateMiniVisibility()
+    elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+        inCombat = event == "PLAYER_REGEN_DISABLED"
+        UpdateMiniVisibility()
+    elseif event == "PET_BATTLE_OPENING_START" or event == "PET_BATTLE_CLOSE" then
+        inPetBattle = event == "PET_BATTLE_OPENING_START"
+        UpdateMiniVisibility()
     elseif event == "PLAYER_CAMPING" or event == "PLAYER_QUITING" then
         LogoutWarning()
     else
@@ -1320,6 +1468,7 @@ for _, e in ipairs({
     "PLAYER_UPDATE_RESTING", "PLAYER_LEVEL_UP", "PLAYER_LOGOUT",
     "TRAIT_CONFIG_UPDATED", "TRAIT_TREE_CURRENCY_INFO_UPDATED",
     "GROUP_ROSTER_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_CAMPING", "PLAYER_QUITING",
+    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PET_BATTLE_OPENING_START", "PET_BATTLE_CLOSE",
 }) do
     pcall(ev.RegisterEvent, ev, e)
 end

@@ -5,6 +5,7 @@
 ## Version: 1.0.7
 ## IconTexture: Interface\AddOns\InnSight\InnSight
 ## SavedVariables: InnSightDB
+## OptionalDeps: LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0
 ## AddonCompartmentFunc: InnSight_OnCompartmentClick
 
 InnSight.lua
